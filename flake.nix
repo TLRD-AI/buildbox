@@ -210,7 +210,13 @@
                 # Cap parallel workers to match 4 Performance cores on 8 GB Apple Silicon Macs
                 export DJANGO_TEST_PARALLEL="''${DJANGO_TEST_PARALLEL:-4}"
                 export FLUTTER_TEST_CONCURRENCY="''${FLUTTER_TEST_CONCURRENCY:-4}"
-                export CHROME_BIN="''${CHROME_BIN:-/Applications/Google Chrome.app/Contents/MacOS/Google Chrome}"
+                if [ -z "''${CHROME_BIN:-}" ]; then
+                  if [ -x "/Applications/Nix Apps/Google Chrome.app/Contents/MacOS/Google Chrome" ]; then
+                    export CHROME_BIN="/Applications/Nix Apps/Google Chrome.app/Contents/MacOS/Google Chrome"
+                  else
+                    export CHROME_BIN="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+                  fi
+                fi
                 # Required when Python multiprocessing uses fork() after macOS Obj-C runtime init
                 export OBJC_DISABLE_INITIALIZE_FORK_SAFETY="''${OBJC_DISABLE_INITIALIZE_FORK_SAFETY:-YES}"
                 # Note: run scripts via Nix's `bash` rather than `/usr/bin/env bash` so Apple SIP

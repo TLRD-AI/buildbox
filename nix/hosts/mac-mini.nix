@@ -1,10 +1,14 @@
-{ pkgs, ... }:
+{ lib, pkgs, ... }:
 {
   # Determinate Nix owns /etc/nix/nix.conf and determinate-nixd on macOS.
   # Keep nix.enable = false so nix-darwin does not conflict with Determinate Nix.
   nix.enable = false;
 
   nixpkgs.hostPlatform = "aarch64-darwin";
+  nixpkgs.config.allowUnfreePredicate = pkg: builtins.elem (lib.getName pkg) [
+    "google-chrome"
+  ];
+
   system.stateVersion = 5;
   system.primaryUser = "bmw";
 
@@ -15,10 +19,9 @@
 
   security.pam.services.sudo_local.touchIdAuth = true;
 
-  # Nix-managed Tailscale daemon (no Homebrew required)
-  services.tailscale.enable = true;
-
   environment.systemPackages = with pkgs; [
+    google-chrome
+    iterm2
     vim
   ];
 
