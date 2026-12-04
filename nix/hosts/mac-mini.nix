@@ -25,6 +25,13 @@
     vim
   ];
 
+  homebrew = {
+    enable = true;
+    casks = [
+      "rustdesk"
+    ];
+  };
+
   system.defaults = {
     NSGlobalDomain = {
       ApplePressAndHoldEnabled = false;
