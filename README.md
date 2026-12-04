@@ -35,6 +35,13 @@ A reproducible, zero-snowflake development workstation and cross-platform Devcon
   |  * scripts/check_secrets.sh + scripts/git-hooks/pre-commit        |
   |  * Raw host state (ostree-etc-diff.txt, .env) stays outside this  |
   |    public repo in ../buildbox-private or gitignored .local/state  |
+  +---------------------------------+---------------------------------+
+                                    |
+  +---------------------------------v---------------------------------+
+  |  Layer 5: Phone-Manageable AI Control & Output Plane              |
+  |  * Pangolin Newt Quadlet (outbound WireGuard tunnel, zero ports)  |
+  |  * FileBrowser Quantum (Web UI + /dav/dev/ WebDAV for outputs)    |
+  |  * Key-only SSH + ai-session (tmux + systemd-run --user + linger) |
   +-------------------------------------------------------------------+
 ```
 
@@ -47,7 +54,7 @@ A reproducible, zero-snowflake development workstation and cross-platform Devcon
 | [`flake.nix`](flake.nix) & [`flake.lock`](flake.lock) | Cross-platform Nix devShell (`x86_64-linux`, `aarch64-linux`, `aarch64-darwin`), `mkShellNoCC` Darwin Xcode isolation, and NVIDIA/SwiftShader Chromium wrapper |
 | [`.envrc`](.envrc) & [`.env.example`](.env.example) | `direnv` + `nix-direnv` activation and zero-secret local env template |
 | [`.devcontainer/`](.devcontainer/README.md) | Self-contained Option A Nix-backed Devcontainer (`Dockerfile.dev`, `devcontainer.json`, Compose stack, `init-host.sh`, `post-create.sh`) |
-| [`host/`](host/README.md) | Fedora Atomic `ostree/prepare-root.conf`, `nix-mkdir.service`, `sysctl.d`/`zram`/`udev` drop-ins, shell exports, and `apply_host_tuning.sh` (`--status`/`--apply`/`--rollback`) |
+| [`host/`](host/README.md) | Fedora Atomic `ostree/prepare-root.conf`, `nix-mkdir.service`, `sysctl.d`/`zram`/`udev` drop-ins, Podman Quadlets (`filebrowser` + `newt`), `tmux`/`ai-session`, and `apply_host_tuning.sh` |
 | [`scripts/verify.sh`](scripts/verify.sh) | Verifies secrets hygiene, `bash -n` + `shellcheck`, Nix toolchain & native C libraries, Compose config, and headless Chromium WebGL/SwiftShader |
 | [`scripts/check_secrets.sh`](scripts/check_secrets.sh) & [`scripts/git-hooks/`](scripts/git-hooks/README.md) | Secret and host-artifact scanner run by `pre-commit` and CI |
 | [`docs/`](docs/README.md) | Architecture guides, public/private split guide, and phased plans (`plan-1` through `plan-5`) |
@@ -106,6 +113,18 @@ nix develop -c devcontainer up --workspace-folder .
 # Run checks inside the devcontainer
 nix develop -c devcontainer exec --workspace-folder . bash scripts/verify.sh
 ```
+
+### 5. Manage AI Tasks & View Outputs from Your Phone
+
+Run AI agents persistently on your workstation and inspect Markdown reports, diffs, images, and logs from your phone over a zero-port-forwarding Pangolin tunnel:
+
+```bash
+# Symlink Quadlets, FileBrowser config, phone-friendly tmux.conf, and ai-session
+bash host/apply_host_tuning.sh --user-desktop
+loginctl enable-linger "$USER"
+```
+
+See [`docs/mobile-ai-workflow.md`](docs/mobile-ai-workflow.md) for the full setup (Pangolin Private HTTP + SSH TCP resources, `ai-session` / `tmux`, and WebDAV sync).
 
 ---
 

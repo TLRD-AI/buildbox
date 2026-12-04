@@ -247,29 +247,51 @@ print_status() {
     fi
 
     echo ""
-    echo "[11] User Services & Remote Markdown Viewer (go-grip + Tailscale Serve):"
-    local go_grip_unit="${TARGET_HOME}/.config/systemd/user/go-grip.service"
-    if [ -L "${go_grip_unit}" ] || [ -f "${go_grip_unit}" ]; then
-        echo "  go-grip.service unit          : present (${go_grip_unit})"
+    echo "[11] FileBrowser Quantum (WebDAV) & Pangolin Newt (Rootless Podman Quadlets):"
+    local quadlet_dir="${TARGET_HOME}/.config/containers/systemd"
+    local unit_file
+    for unit_file in pangolin.network filebrowser.container newt.container; do
+        if [ -L "${quadlet_dir}/${unit_file}" ] || [ -f "${quadlet_dir}/${unit_file}" ]; then
+            printf '  %-30s: present (%s)\n' "${unit_file}" "${quadlet_dir}/${unit_file}"
+        else
+            printf '  %-30s: not installed\n' "${unit_file}"
+        fi
+    done
+    local fb_config="${TARGET_HOME}/.config/filebrowser/config.yaml"
+    if [ -f "${fb_config}" ]; then
+        echo "  filebrowser config.yaml       : present (${fb_config})"
     else
-        echo "  go-grip.service unit          : not installed"
+        echo "  filebrowser config.yaml       : not installed"
     fi
-    if [ -x "${TARGET_HOME}/.nix-profile/bin/go-grip" ]; then
-        echo "  go-grip binary                : ${TARGET_HOME}/.nix-profile/bin/go-grip"
+    local newt_env="${TARGET_HOME}/.config/pangolin/newt.env"
+    if [ -f "${newt_env}" ]; then
+        echo "  pangolin newt.env             : present (${newt_env})"
     else
-        echo "  go-grip binary                : not installed (run: nix profile add github:chrishrb/go-grip)"
+        echo "  pangolin newt.env             : not configured (copy host/containers/pangolin/newt.env.example)"
     fi
     if command -v systemctl &> /dev/null && [ "${EUID}" -ne 0 ]; then
-        local go_grip_state
-        go_grip_state="$(systemctl --user is-active go-grip.service 2>/dev/null || echo inactive)"
-        echo "  go-grip.service state         : ${go_grip_state}"
+        local fb_state newt_state
+        fb_state="$(systemctl --user is-active filebrowser.service 2>/dev/null || true)"
+        newt_state="$(systemctl --user is-active newt.service 2>/dev/null || true)"
+        echo "  filebrowser.service state     : ${fb_state:-inactive}"
+        echo "  newt.service state            : ${newt_state:-inactive}"
     fi
-    if command -v tailscale &> /dev/null; then
-        if tailscale serve status 2>/dev/null | grep -q "proxy http://127.0.0.1:6419"; then
-            echo "  Tailscale Serve (6419)        : active (tailnet-only HTTPS)"
-        else
-            echo "  Tailscale Serve (6419)        : not configured"
-        fi
+    if command -v loginctl &> /dev/null; then
+        local linger_state
+        linger_state="$(loginctl show-user "${TARGET_USER}" -p Linger --value 2>/dev/null || echo unknown)"
+        printf '  %-30s: %s\n' "user linger (${TARGET_USER})" "${linger_state}"
+    fi
+    local tmux_conf="${TARGET_HOME}/.config/tmux/tmux.conf"
+    if [ -L "${tmux_conf}" ] || [ -f "${tmux_conf}" ]; then
+        echo "  tmux.conf                     : present (${tmux_conf})"
+    else
+        echo "  tmux.conf                     : not installed"
+    fi
+    local ai_session_bin="${TARGET_HOME}/.local/bin/ai-session"
+    if [ -L "${ai_session_bin}" ] || [ -x "${ai_session_bin}" ]; then
+        echo "  ai-session helper             : present (${ai_session_bin})"
+    else
+        echo "  ai-session helper             : not installed"
     fi
 }
 
@@ -359,20 +381,79 @@ apply_user_desktop_tuning() {
         echo "  ℹ Flatpak com.google.Chrome not installed; skipping Chrome tuning"
     fi
 
-    local go_grip_unit_src="${SCRIPT_DIR}/systemd/user/go-grip.service"
-    if [ -f "${go_grip_unit_src}" ]; then
-        run_as_target mkdir -p "${TARGET_HOME}/.config/systemd/user"
-        run_as_target ln -sfn "${go_grip_unit_src}" "${TARGET_HOME}/.config/systemd/user/go-grip.service"
-        echo "  ✔ Linked ${TARGET_HOME}/.config/systemd/user/go-grip.service"
-        if [ -x "${TARGET_HOME}/.nix-profile/bin/go-grip" ]; then
-            local target_uid
-            target_uid="$(id -u "${TARGET_USER}")"
-            run_as_target env XDG_RUNTIME_DIR="/run/user/${target_uid}" systemctl --user daemon-reload || true
-            run_as_target env XDG_RUNTIME_DIR="/run/user/${target_uid}" systemctl --user enable --now go-grip.service || true
-            echo "  ✔ Enabled and started user service go-grip.service (127.0.0.1:6419)"
-        else
-            echo "  ℹ go-grip not installed in Nix profile; install with: nix profile add github:chrishrb/go-grip"
+    local target_uid
+    target_uid="$(id -u "${TARGET_USER}")"
+
+    local containers_src_dir="${SCRIPT_DIR}/containers"
+    if [ -d "${containers_src_dir}/systemd" ]; then
+        local quadlet_dst_dir="${TARGET_HOME}/.config/containers/systemd"
+        local fb_cfg_dir="${TARGET_HOME}/.config/filebrowser"
+        local fb_data_dir="${TARGET_HOME}/.local/share/filebrowser/data"
+        local pangolin_cfg_dir="${TARGET_HOME}/.config/pangolin"
+        local fb_cfg_src="${containers_src_dir}/filebrowser/config.yaml"
+        local fb_cfg_dst="${fb_cfg_dir}/config.yaml"
+        local newt_env_dst="${pangolin_cfg_dir}/newt.env"
+
+        run_as_target mkdir -p "${quadlet_dst_dir}" "${fb_cfg_dir}" "${fb_data_dir}" "${pangolin_cfg_dir}"
+        run_as_target chmod 700 "${pangolin_cfg_dir}"
+
+        local unit_file
+        for unit_file in pangolin.network filebrowser.container newt.container; do
+            if [ -f "${containers_src_dir}/systemd/${unit_file}" ]; then
+                run_as_target ln -sfn "${containers_src_dir}/systemd/${unit_file}" "${quadlet_dst_dir}/${unit_file}"
+                echo "  ✔ Linked ${quadlet_dst_dir}/${unit_file}"
+            fi
+        done
+
+        if [ -f "${fb_cfg_src}" ]; then
+            if [ ! -f "${fb_cfg_dst}" ]; then
+                run_as_target install -m 644 "${fb_cfg_src}" "${fb_cfg_dst}"
+                echo "  ✔ Installed ${fb_cfg_dst}"
+            else
+                echo "  ℹ Preserving existing ${fb_cfg_dst} (compare with ${fb_cfg_src} if upgrading)"
+            fi
         fi
+
+        if command -v podman &> /dev/null && command -v systemctl &> /dev/null; then
+            run_as_target env XDG_RUNTIME_DIR="/run/user/${target_uid}" systemctl --user daemon-reload || true
+            run_as_target env XDG_RUNTIME_DIR="/run/user/${target_uid}" systemctl --user start filebrowser.service || true
+            echo "  ✔ Reloaded Quadlets and started filebrowser.service (127.0.0.1:8080)"
+
+            if [ -f "${newt_env_dst}" ] && ! grep -qi placeholder "${newt_env_dst}"; then
+                run_as_target env XDG_RUNTIME_DIR="/run/user/${target_uid}" systemctl --user start newt.service || true
+                echo "  ✔ Started newt.service (Pangolin site connector)"
+            else
+                echo "  ℹ Pangolin Newt credentials not configured yet; copy ${containers_src_dir}/pangolin/newt.env.example to ${newt_env_dst} (chmod 600) and run: systemctl --user start newt.service"
+            fi
+
+            if command -v loginctl &> /dev/null; then
+                local linger_val
+                linger_val="$(loginctl show-user "${TARGET_USER}" -p Linger --value 2>/dev/null || echo no)"
+                if [ "${linger_val}" != "yes" ]; then
+                    echo "  ℹ User linger is '${linger_val}'; enable background persistence across logouts with: loginctl enable-linger ${TARGET_USER}"
+                fi
+            fi
+        fi
+    fi
+
+    local tmux_conf_src="${SCRIPT_DIR}/tmux/tmux.conf"
+    local tmux_conf_dst="${TARGET_HOME}/.config/tmux/tmux.conf"
+    if [ -f "${tmux_conf_src}" ]; then
+        run_as_target mkdir -p "${TARGET_HOME}/.config/tmux"
+        if [ ! -e "${tmux_conf_dst}" ] || [ -L "${tmux_conf_dst}" ]; then
+            run_as_target ln -sfn "${tmux_conf_src}" "${tmux_conf_dst}"
+            echo "  ✔ Linked ${tmux_conf_dst}"
+        else
+            echo "  ℹ Preserving existing ${tmux_conf_dst} (compare with ${tmux_conf_src} if updating)"
+        fi
+    fi
+
+    local ai_session_src="${SCRIPT_DIR}/bin/ai-session"
+    local ai_session_dst="${TARGET_HOME}/.local/bin/ai-session"
+    if [ -f "${ai_session_src}" ]; then
+        run_as_target mkdir -p "${TARGET_HOME}/.local/bin"
+        run_as_target ln -sfn "${ai_session_src}" "${ai_session_dst}"
+        echo "  ✔ Linked ${ai_session_dst}"
     fi
 }
 

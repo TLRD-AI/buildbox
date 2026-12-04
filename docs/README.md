@@ -9,6 +9,7 @@ Comprehensive architecture writeups, public/private secret separation guides, an
 - [`architecture-overview.md`](architecture-overview.md) — Concise 6-layer overview of immutable Fedora Atomic, Determinate Nix, Devcontainer, `Toolbx`, rootless Podman, and `/etc/.git` auditing.
 - [`architecture-detailed.md`](architecture-detailed.md) — Deep technical breakdown of `composefs` transient root, `LD_LIBRARY_PATH` library isolation, Podman `docker-compose-switch` avoidance, Btrfs CoW workspaces, and dual-ledger `/etc` rollback.
 - [`private-overlay-guide.md`](private-overlay-guide.md) — How to pair this public exemplar (`TLRD-AI/buildbox`) with a separate private host-state repo (`buildbox-private`) without sharing Git history or leaking secrets.
+- [`mobile-ai-workflow.md`](mobile-ai-workflow.md) — End-to-end guide for managing AI tasks (`ai-session` / `tmux` / `systemd-run --user`) and viewing outputs (FileBrowser Quantum + WebDAV) from your phone over a Pangolin Newt tunnel.
 
 ---
 

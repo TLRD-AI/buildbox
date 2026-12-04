@@ -1,0 +1,21 @@
+[Unit]
+Description=Pangolin Newt Site Connector (Rootless Podman)
+After=network-online.target pangolin-network.service filebrowser.service
+Wants=network-online.target
+ConditionPathExists=%h/.config/pangolin/newt.env
+
+[Container]
+Image=docker.io/fosrl/newt:latest
+ContainerName=newt
+AutoUpdate=registry
+Network=pangolin.network
+NoNewPrivileges=true
+EnvironmentFile=%h/.config/pangolin/newt.env
+
+[Service]
+Restart=always
+RestartSec=5
+TimeoutStartSec=300
+
+[Install]
+WantedBy=default.target

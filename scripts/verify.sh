@@ -46,6 +46,7 @@ SHELL_FILES=(
     ".devcontainer/post-create.sh"
     "host/apply_host_tuning.sh"
     "host/bashrc.d/99-buildbox-env.sh"
+    "host/bin/ai-session"
     "scripts/check_secrets.sh"
     "scripts/verify.sh"
     "scripts/git-hooks/pre-commit"

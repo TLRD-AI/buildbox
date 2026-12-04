@@ -4,11 +4,54 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     flake-utils.url = "github:numtide/flake-utils";
+    home-manager = {
+      url = "github:nix-community/home-manager";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    nix-darwin = {
+      url = "github:LnL7/nix-darwin";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
-  outputs = { self, nixpkgs, flake-utils }:
-    # nixpkgs 26.11+ drops Intel macOS (x86_64-darwin); target Linux x86_64/arm64 + Apple Silicon.
-    flake-utils.lib.eachSystem [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ] (system:
+  outputs = { self, nixpkgs, flake-utils, home-manager, nix-darwin }:
+    let
+      supportedSystems = [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ];
+
+      mkBuildboxHome =
+        {
+          system,
+          username,
+          homeDirectory ? null,
+          extraModules ? [ ],
+        }:
+        let
+          pkgs = import nixpkgs { inherit system; };
+          resolvedHomeDir =
+            if homeDirectory != null then
+              homeDirectory
+            else if pkgs.stdenv.hostPlatform.isDarwin then
+              "/Users/${username}"
+            else
+              "/home/${username}";
+        in
+        home-manager.lib.homeManagerConfiguration {
+          inherit pkgs;
+          modules = [
+            ./nix/modules/home
+            ./nix/hosts/mobile-services.nix
+            {
+              home = {
+                inherit username;
+                homeDirectory = resolvedHomeDir;
+                stateVersion = "24.11";
+              };
+              programs.home-manager.enable = true;
+            }
+          ] ++ extraModules;
+        };
+
+      perSystem = flake-utils.lib.eachSystem supportedSystems (system:
       let
         pkgs = import nixpkgs { inherit system; };
         isLinux = pkgs.stdenv.hostPlatform.isLinux;
@@ -104,68 +147,168 @@
           exec "$real_chromium" "$@"
         '';
       in {
-        devShells.default = mkDevShell {
-          packages = with pkgs; [
-            python315
-            uv
-            nodejs_22
-            flutter
-            brotli
-            gzip
-            ripgrep
-            fd
-            binaryen
-            jq
-            shellcheck
-            ffmpeg
-            imagemagick
-            optipng
-            oxipng
-            cloc
-            docker-client
-            docker-compose
-            docker-buildx
-          ] ++ nativeLibs ++ pkgs.lib.optionals isLinux [
-            buildboxChromium
-          ];
+        devShells = {
+          default = mkDevShell {
+            packages = with pkgs; [
+              python315
+              uv
+              nodejs_22
+              flutter
+              brotli
+              gzip
+              ripgrep
+              fd
+              binaryen
+              jq
+              shellcheck
+              ffmpeg
+              imagemagick
+              optipng
+              oxipng
+              cloc
+              docker-client
+              docker-compose
+              docker-buildx
+            ] ++ nativeLibs ++ pkgs.lib.optionals isLinux [
+              buildboxChromium
+            ] ++ pkgs.lib.optionals (!isLinux) [
+              bashInteractive
+              cocoapods
+              fastlane
+              xcbeautify
+              create-dmg
+            ];
 
-          shellHook = ''
-            # Enable Python 3.15 experimental copy-and-patch JIT and skip duplicate Puppeteer downloads
-            export PYTHON_JIT="''${PYTHON_JIT:-1}"
-            export PUPPETEER_SKIP_DOWNLOAD="''${PUPPETEER_SKIP_DOWNLOAD:-1}"
-            export PUB_CACHE="''${PUB_CACHE:-$HOME/.cache/pub-cache}"
+            shellHook = ''
+              # Enable Python 3.15 experimental copy-and-patch JIT and skip duplicate Puppeteer downloads
+              export PYTHON_JIT="''${PYTHON_JIT:-1}"
+              export PUPPETEER_SKIP_DOWNLOAD="''${PUPPETEER_SKIP_DOWNLOAD:-1}"
+              export PUB_CACHE="''${PUB_CACHE:-$HOME/.cache/pub-cache}"
 
-            # Derive parallel worker count dynamically unless overridden (e.g., on 8 GB hosts)
-            export DJANGO_TEST_PARALLEL="''${DJANGO_TEST_PARALLEL:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 8)}"
+              ${pkgs.lib.optionalString isLinux ''
+                export DJANGO_TEST_PARALLEL="''${DJANGO_TEST_PARALLEL:-$(nproc 2>/dev/null || echo 8)}"
+                export CHROME_BIN="${buildboxChromium}/bin/chromium"
+                # Route `docker` CLI to rootless Podman socket when active and DOCKER_HOST is unset
+                if [ -z "''${DOCKER_HOST:-}" ] && [ -S "/run/user/$(id -u)/podman/podman.sock" ]; then
+                  export DOCKER_HOST="unix:///run/user/$(id -u)/podman/podman.sock"
+                fi
+                # Rootless Podman's Docker-compat socket builds natively via Buildah;
+                # disabling BuildKit/Bake avoids crun oom_score_adj EACCES in buildkit containers
+                # and Buildx Bake fs-entitlement errors on @devcontainers/cli temp Dockerfiles.
+                case "''${DOCKER_HOST:-}" in
+                  *podman/podman.sock*)
+                    export DOCKER_BUILDKIT="''${DOCKER_BUILDKIT:-0}"
+                    export COMPOSE_BAKE="''${COMPOSE_BAKE:-false}"
+                    ;;
+                esac
+                export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath nativeLibs}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+              ''}
 
-            ${pkgs.lib.optionalString isLinux ''
-              export CHROME_BIN="${buildboxChromium}/bin/chromium"
-              # Route `docker` CLI to rootless Podman socket when active and DOCKER_HOST is unset
-              if [ -z "''${DOCKER_HOST:-}" ] && [ -S "/run/user/$(id -u)/podman/podman.sock" ]; then
-                export DOCKER_HOST="unix:///run/user/$(id -u)/podman/podman.sock"
-              fi
-              # Rootless Podman's Docker-compat socket builds natively via Buildah;
-              # disabling BuildKit/Bake avoids crun oom_score_adj EACCES in buildkit containers
-              # and Buildx Bake fs-entitlement errors on @devcontainers/cli temp Dockerfiles.
-              case "''${DOCKER_HOST:-}" in
-                *podman/podman.sock*)
-                  export DOCKER_BUILDKIT="''${DOCKER_BUILDKIT:-0}"
-                  export COMPOSE_BAKE="''${COMPOSE_BAKE:-false}"
-                  ;;
-              esac
-              export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath nativeLibs}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-            ''}
+              ${pkgs.lib.optionalString (!isLinux) ''
+                # Prevent Nix wrapper env vars from shadowing /Applications/Xcode.app on macOS
+                unset DEVELOPER_DIR SDKROOT NIX_CFLAGS_COMPILE NIX_LDFLAGS
+                # Cap parallel workers to match 4 Performance cores on 8 GB Apple Silicon Macs
+                export DJANGO_TEST_PARALLEL="''${DJANGO_TEST_PARALLEL:-4}"
+                export FLUTTER_TEST_CONCURRENCY="''${FLUTTER_TEST_CONCURRENCY:-4}"
+                export CHROME_BIN="''${CHROME_BIN:-/Applications/Google Chrome.app/Contents/MacOS/Google Chrome}"
+                # Required when Python multiprocessing uses fork() after macOS Obj-C runtime init
+                export OBJC_DISABLE_INITIALIZE_FORK_SAFETY="''${OBJC_DISABLE_INITIALIZE_FORK_SAFETY:-YES}"
+                # Note: run scripts via Nix's `bash` rather than `/usr/bin/env bash` so Apple SIP
+                # does not strip DYLD_FALLBACK_LIBRARY_PATH.
+                export DYLD_FALLBACK_LIBRARY_PATH="${pkgs.lib.makeLibraryPath nativeLibs}''${DYLD_FALLBACK_LIBRARY_PATH:+:$DYLD_FALLBACK_LIBRARY_PATH}"
+              ''}
+            '';
+          };
+        } // pkgs.lib.optionalAttrs (!isLinux) {
+          # Lightweight Darwin-only shell for Apple/Xcode CI without Python/nativeLibs/Docker
+          apple = mkDevShell {
+            packages = with pkgs; [
+              bashInteractive
+              flutter
+              nodejs_22
+              cocoapods
+              fastlane
+              xcbeautify
+              create-dmg
+              ripgrep
+              fd
+              jq
+              shellcheck
+            ];
 
-            ${pkgs.lib.optionalString (!isLinux) ''
-              # Prevent Nix wrapper env vars from shadowing /Applications/Xcode.app on macOS
+            shellHook = ''
+              export PUPPETEER_SKIP_DOWNLOAD="''${PUPPETEER_SKIP_DOWNLOAD:-1}"
+              export PUB_CACHE="''${PUB_CACHE:-$HOME/.cache/pub-cache}"
               unset DEVELOPER_DIR SDKROOT NIX_CFLAGS_COMPILE NIX_LDFLAGS
-              # Required when Python multiprocessing uses fork() after macOS Obj-C runtime init
+              export FLUTTER_TEST_CONCURRENCY="''${FLUTTER_TEST_CONCURRENCY:-4}"
               export OBJC_DISABLE_INITIALIZE_FORK_SAFETY="''${OBJC_DISABLE_INITIALIZE_FORK_SAFETY:-YES}"
-              # Note: run scripts via Nix's `bash` rather than `/usr/bin/env bash` so Apple SIP
-              # does not strip DYLD_FALLBACK_LIBRARY_PATH.
-              export DYLD_FALLBACK_LIBRARY_PATH="${pkgs.lib.makeLibraryPath nativeLibs}''${DYLD_FALLBACK_LIBRARY_PATH:+:$DYLD_FALLBACK_LIBRARY_PATH}"
-            ''}
-          '';
+            '';
+          };
+        };
+
+        packages = {
+          inherit (pkgs) filebrowser-quantum;
+          fosrl-newt = pkgs.callPackage ./nix/pkgs/fosrl-newt.nix { };
         };
       });
+
+      macMiniHome = mkBuildboxHome {
+        system = "aarch64-darwin";
+        username = "bmw";
+      };
+
+      ciMacMiniHome = mkBuildboxHome {
+        system = "aarch64-darwin";
+        username = "ci";
+        extraModules = [
+          ({ lib, ... }: {
+            # Non-admin CI runner uses the dev environment without duplicating host tunnel/WebDAV ports
+            buildbox.services.filebrowserQuantum.enable = lib.mkForce false;
+            buildbox.services.pangolinNewt.enable = lib.mkForce false;
+          })
+        ];
+      };
+
+      fedoraHome = mkBuildboxHome {
+        system = "x86_64-linux";
+        username = "bmw";
+      };
+
+      macMiniDarwin = nix-darwin.lib.darwinSystem {
+        modules = [
+          ./nix/hosts/mac-mini.nix
+          home-manager.darwinModules.home-manager
+          {
+            home-manager = {
+              useGlobalPkgs = true;
+              useUserPackages = true;
+              users.bmw = {
+                imports = [
+                  ./nix/modules/home
+                  ./nix/hosts/mobile-services.nix
+                ];
+                home.stateVersion = "24.11";
+                programs.home-manager.enable = true;
+              };
+            };
+          }
+        ];
+      };
+    in
+    perSystem // {
+      homeManagerModules.default = import ./nix/modules/home;
+
+      darwinConfigurations = {
+        "Benjamins-Mac-mini" = macMiniDarwin;
+        "mac-mini" = macMiniDarwin;
+      };
+
+      homeConfigurations = {
+        "mac-mini" = macMiniHome;
+        "bmw@Benjamins-Mac-mini" = macMiniHome;
+        "ci@macmini-ci" = ciMacMiniHome;
+        "fedora-kinoite" = fedoraHome;
+        "bmw@fedora-kinoite" = fedoraHome;
+      };
+    };
 }
