@@ -50,7 +50,9 @@ let
 
     [Service]
     Type=oneshot
-    ExecStart=${pkgs.nvidia-container-toolkit}/bin/nvidia-ctk cdi generate --nvidia-cdi-hook-path=${pkgs.nvidia-container-toolkit}/bin/nvidia-ctk --output=/etc/cdi/nvidia.yaml
+    # SELinux: init_t may not execute /nix/store files (default_t), so the unit
+    # starts the host shell, which runs as unconfined_service_t, and that execs nvidia-ctk.
+    ExecStart=/usr/bin/sh -c 'exec ${pkgs.nvidia-container-toolkit}/bin/nvidia-ctk cdi generate --nvidia-cdi-hook-path=${pkgs.nvidia-container-toolkit}/bin/nvidia-ctk --output=/etc/cdi/nvidia.yaml' 
 
     [Install]
     WantedBy=multi-user.target
