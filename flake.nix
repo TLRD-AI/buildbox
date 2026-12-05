@@ -51,10 +51,17 @@
           ] ++ extraModules;
         };
 
+      # Unfree packages are opted in by name only (Anthropic's Claude Desktop binary).
+      allowedUnfree = [ "claude-desktop" "claude-desktop-unwrapped" ];
+      nixpkgsConfig = {
+        allowUnfreePredicate = pkg: builtins.elem (nixpkgs.lib.getName pkg) allowedUnfree;
+      };
+
       perSystem = flake-utils.lib.eachSystem supportedSystems (system:
       let
-        pkgs = import nixpkgs { inherit system; };
+        pkgs = import nixpkgs { inherit system; config = nixpkgsConfig; };
         isLinux = pkgs.stdenv.hostPlatform.isLinux;
+        hostNvidiaGl = import ./nix/lib/host-nvidia-gl.nix;
 
         # On macOS (Darwin), use mkShellNoCC so Nix does not inject its own Apple
         # clang-wrapper, DEVELOPER_DIR, or SDKROOT over host /Applications/Xcode.app.
@@ -92,45 +99,12 @@
             exec "$real_chromium" "$@"
           fi
 
-          # Probe standard Linux GLVND vendor locations for NVIDIA user-space libs
-          has_nvidia_egl=0
-          nvidia_lib_dir=""
-          if [ -r /usr/share/glvnd/egl_vendor.d/10_nvidia.json ]; then
-            for dir in /usr/lib64 /usr/lib/x86_64-linux-gnu /usr/lib; do
-              if [ -r "$dir/libEGL_nvidia.so.0" ] && [ -r "$dir/libGLX_nvidia.so.0" ]; then
-                has_nvidia_egl=1
-                nvidia_lib_dir="$dir"
-                break
-              fi
-            done
-          fi
+          ${hostNvidiaGl}
 
           # Allow forcing software WebGL via BUILDBOX_CHROME_SOFTWARE_GL=1
           force_sw="''${BUILDBOX_CHROME_SOFTWARE_GL:-''${TLRD_CHROME_SOFTWARE_GL:-0}}"
 
-          if [ "$has_nvidia_egl" -eq 1 ] && [ "$force_sw" != "1" ]; then
-            # Symlink only NVIDIA GL/EGL libraries into an isolated cache directory so
-            # host libc.so.6 / libstdc++ never override Nix's /nix/store glibc.
-            cache_root="''${XDG_CACHE_HOME:-$HOME/.cache}/buildbox-nix-gl"
-            mkdir -p "$cache_root"
-            target_id="$(readlink -f "$nvidia_lib_dir/libEGL_nvidia.so.0" 2>/dev/null || echo "$nvidia_lib_dir/libEGL_nvidia.so.0")"
-            stamp_file="$cache_root/.stamp"
-            if [ ! -f "$stamp_file" ] || [ "$(cat "$stamp_file" 2>/dev/null || true)" != "$target_id" ]; then
-              for pattern in 'lib*nvidia*.so*' 'libEGL_nvidia*.so*' 'libGLX_nvidia*.so*' 'libGLESv2_nvidia*.so*'; do
-                for lib in "$nvidia_lib_dir"/$pattern; do
-                  [ -e "$lib" ] && ln -sfn "$lib" "$cache_root/"
-                done
-              done
-              printf '%s\n' "$target_id" > "$stamp_file"
-            fi
-            export __EGL_VENDOR_LIBRARY_FILENAMES="/usr/share/glvnd/egl_vendor.d/10_nvidia.json"
-            export __GLX_VENDOR_LIBRARY_NAME="nvidia"
-            if [ -r /usr/share/vulkan/icd.d/nvidia_icd.x86_64.json ]; then
-              export VK_ICD_FILENAMES="/usr/share/vulkan/icd.d/nvidia_icd.x86_64.json"
-            elif [ -r /etc/vulkan/icd.d/nvidia_icd.x86_64.json ]; then
-              export VK_ICD_FILENAMES="/etc/vulkan/icd.d/nvidia_icd.x86_64.json"
-            fi
-            export LD_LIBRARY_PATH="$cache_root''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          if buildbox_setup_host_nvidia_gl "" buildbox-nix-gl; then
             exec "$real_chromium" "$@"
           fi
 
@@ -255,6 +229,8 @@
         packages = {
           inherit (pkgs) filebrowser-quantum;
           fosrl-newt = pkgs.callPackage ./nix/pkgs/fosrl-newt.nix { };
+        } // pkgs.lib.optionalAttrs isLinux {
+          claude-desktop = pkgs.callPackage ./nix/pkgs/claude-desktop { };
         };
       });
 
@@ -278,6 +254,24 @@
       fedoraHome = mkBuildboxHome {
         system = "x86_64-linux";
         username = "bmw";
+        extraModules = [
+          ({ lib, ... }: {
+            # Fedora runs FileBrowser + Newt as rootless Podman Quadlets (host/containers/systemd),
+            # so Home Manager must not start duplicate native services on the same ports.
+            buildbox.services.filebrowserQuantum.enable = lib.mkForce false;
+            buildbox.services.pangolinNewt.enable = lib.mkForce false;
+          })
+          {
+            # Org-level runner for private TLRD-AI repos (plan 7). Public repos stay on
+            # GitHub-hosted runners: keep "Allow public repositories" off on the Default group.
+            buildbox.services.githubRunner = {
+              enable = true;
+              url = "https://github.com/TLRD-AI";
+              name = "fedora-kinoite";
+              labels = [ "kinoite" "nix" ];
+            };
+          }
+        ];
       };
 
       macMiniDarwin = nix-darwin.lib.darwinSystem {
