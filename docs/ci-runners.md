@@ -76,6 +76,33 @@ systemctl --user status 'github-runner-*'
 For a dedicated build machine set `workload = "build";` in the inventory and re-run
 `buildbox-host-switch` (TuneD `throughput-performance`, EPP `performance`, no autogrouping).
 
+### Several runners on one machine
+
+A runner runs one job at a time, so a workflow with several jobs queues them one
+after another. Declaring more runners with the same labels lets GitHub hand out
+jobs in parallel. Set `runnerSlice` on the host in the inventory to put all of a
+user's runners in one `buildbox-ci.slice`: its `MemoryHigh` / `MemoryMax` /
+`CPUWeight` / `IOWeight` then cap the runners together, so three runners take no
+more from the desktop than one did. Each runner keeps its own checkout under its
+`workDir`, so check free disk space before you add runners.
+
+Each new runner needs its own one-time registration token. For the TLRD-AI org
+runners on the Fedora box (needs the `admin:org` scope on `gh`):
+
+```bash
+install -d -m 700 ~/.config/buildbox/runners
+for n in fedora-kinoite-2 fedora-kinoite-3; do
+  ( umask 077
+    gh api -X POST orgs/TLRD-AI/actions/runners/registration-token --jq .token \
+      > ~/.config/buildbox/runners/$n.token )
+done
+nix run .#home-manager -- switch --flake .#bmw@fedora-kinoite
+systemctl --user status buildbox-ci.slice 'github-runner-*'
+```
+
+Runners already registered are adopted as they are, as long as their `url`, `name`,
+`labels`, `runnerGroup`, `ephemeral` and `replace` do not change.
+
 ## 4. macOS
 
 One-time, as the admin user (Aqua login needs a password, which nix-darwin cannot give):
