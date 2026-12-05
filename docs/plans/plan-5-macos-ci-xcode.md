@@ -4,6 +4,8 @@
 
 **Prerequisites:** Plan 4 Phases 0–2 completed (Determinate Nix `aarch64-darwin` + `direnv`/`nix-direnv` installed; Linux container VMs omitted/reclaimed on a 256 GB SSD).
 
+> **Status: implemented declaratively.** Everything in this plan that is machine state rather than a secret now lives in the flake and is applied with `sudo darwin-rebuild switch --flake .#mac-mini`: power policy, Fast User Switching, update policy, `/Users/Shared/ci-lock`, Nix `trusted-users` ([`nix/modules/darwin`](../../nix/modules/darwin/default.nix)); the `ci` user's shell, direnv, Xcode defaults, Spotlight exclusions, runners and janitor ([`ci-runner` profile](../../nix/modules/home/ci-runner.nix)); and `ci-build-lock` / `ci-xcode-exec` / `ci-ctl` / `ci-janitor` ([`nix/pkgs/ci-tools`](../../nix/pkgs/ci-tools/default.nix)). The remaining manual steps are the ones that involve a password or secret: creating the `ci` account, its keychain, Xcode installation and runner tokens. The setup runbook is [`docs/ci-runners.md`](../ci-runners.md); this plan keeps the reasoning. Tailscale was later replaced by Pangolin (see `docs/mobile-ai-workflow.md`).
+
 ---
 
 ## 1. Resource Budget (256 GB SSD / 8 GB Unified RAM)
@@ -43,7 +45,7 @@
 |  | * Tailscale admin + sudo access  |   | * ~/Library/Keychains/ci.keychain-db | |
 |  +----------------------------------+   +-------------------+------------------+ |
 |                                                             v                    |
-|  Shared System Tools (/Users/Shared/ci-tools/, 0755 owned by $ADMIN_USER):       |
+|  Shared System Tools (nix/pkgs/ci-tools via nix-darwin + Home Manager):           |
 |  * ci-build-lock -> /Users/Shared/ci-lock/xcode.lock (1 heavy build at a time)   |
 |  * ci-xcode-exec -> sanitized DEVELOPER_DIR/SDKROOT/DYLD_* + 25 GB disk guard    |
 +----------------------------------------------------------------------------------+
@@ -87,17 +89,8 @@ df -h /   # Target >= 60-80 GB free before installing Xcode
 
 ## 4. Phase 1 — Host Hardening, Power, FileVault & Tailscale SSH
 
-Execute as `$ADMIN_USER`:
+Declared in [`nix/modules/darwin`](../../nix/modules/darwin/default.nix) and applied by `darwin-rebuild`: no system or disk sleep, display sleep after 10 minutes, restart after power failure, Wake-on-LAN, no Power Nap or standby, Fast User Switching (`MultipleSessionEnabled`) so `ci`'s Aqua session stays alive, and no automatic macOS or App Store updates so overnight updates never break pinned Xcode SDKs mid-build.
 
-```zsh
-# Prevent idle/disk sleep; enable auto-restart on power loss and Wake-on-LAN
-sudo pmset -a sleep 0 disksleep 0 displaysleep 10 autorestart 1 womp 1 powernap 0 standby 0
-
-# Allow Fast User Switching so ci's Aqua GUI session stays alive in background
-sudo defaults write /Library/Preferences/.GlobalPreferences MultipleSessionEnabled -bool true
-```
-
-- **Disable auto-updates** for macOS and App Store apps so overnight updates never break pinned Xcode SDKs mid-build.
 - **Headless Display:** Plug in a ~$8 4K HDMI dummy plug if running headless so macOS keeps a hardware framebuffer active.
 - **Unsandboxed Tailscale Daemon (`tailscale up --ssh`):** Mac App Store / GUI `Tailscale.app` builds run in Apple's NetworkExtension sandbox and do not support `tailscale up --ssh` or pre-login networking. Install Homebrew's CLI daemon instead:
   ```zsh
@@ -129,47 +122,19 @@ groups ci | grep -vw admin && echo "NON_ADMIN_OK"
 
 chmod 700 "/Users/$ADMIN_USER"
 sudo chmod 700 /Users/ci
-
-sudo mkdir -p /Users/Shared/ci-lock /Users/Shared/ci-tools
-sudo chown "$ADMIN_USER:staff" /Users/Shared/ci-tools
-sudo chmod 1777 /Users/Shared/ci-lock
-sudo chmod 755 /Users/Shared/ci-tools
+# /Users/Shared/ci-lock (1777) is created by nix-darwin activation.
 ```
 
 Inside `ci`'s GUI/SSH session (log into `ci` once via Fast User Switching so Aqua/Keychain initialize cleanly):
 
 ```zsh
-# 1. Disable App Nap and prevent Spotlight from indexing CI builds
-defaults write NSGlobalDomain NSAppSleepDisabled -bool YES
-mkdir -p ~/runners ~/builds ~/Library/Developer/Xcode/DerivedData ~/.cache ~/.secrets ~/.appstoreconnect/private_keys
+# 1. Secret directories (App Nap and Spotlight exclusions are declarative)
+mkdir -p ~/.secrets ~/.appstoreconnect/private_keys
 chmod 700 ~/.secrets ~/.appstoreconnect ~/.appstoreconnect/private_keys
-touch ~/runners/.metadata_never_index ~/builds/.metadata_never_index \
-      ~/Library/Developer/Xcode/DerivedData/.metadata_never_index ~/.cache/.metadata_never_index
 
-# 2. Install direnv/gh/jq via multi-user Nix (do NOT add `ci` to Nix trusted-users)
-. '/nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh'
-nix profile add nixpkgs#direnv nixpkgs#nix-direnv nixpkgs#gh nixpkgs#jq
-
-mkdir -p ~/.config/direnv
-cat <<'EOF' > ~/.config/direnv/direnvrc
-if [ -f "$HOME/.nix-profile/share/nix-direnv/direnvrc" ]; then
-  source "$HOME/.nix-profile/share/nix-direnv/direnvrc"
-elif [ -f "/nix/var/nix/profiles/default/share/nix-direnv/direnvrc" ]; then
-  source "/nix/var/nix/profiles/default/share/nix-direnv/direnvrc"
-fi
-EOF
-
-# 3. Clean ~/.zshenv and ~/.zshrc (never set FLUTTER_ROOT here)
-cat <<'EOF' > ~/.zshenv
-export LANG="en_US.UTF-8"
-export LC_ALL="en_US.UTF-8"
-export CI_BUILD_LOCK_FILE="/Users/Shared/ci-lock/xcode.lock"
-export PATH="$HOME/bin:/Users/Shared/ci-tools:/opt/homebrew/bin:/opt/homebrew/sbin:$HOME/.nix-profile/bin:/nix/var/nix/profiles/default/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-EOF
-
-cat <<'EOF' > ~/.zshrc
-eval "$(direnv hook zsh)"
-EOF
+# 2-3. Tools, direnv/nix-direnv, ~/.zshenv / ~/.zshrc, App Nap, Spotlight exclusions:
+#      all declared by Home Manager for `ci` (buildbox.profile = "ci-runner").
+#      Do NOT `nix profile add` them here; it conflicts with Home Manager.
 
 # 4. Create isolated CI keychain (keep empty for unsigned PR/main CI; use ephemeral
 #    per-job keychains under $RUNNER_TEMP deleted via `if: always()` for releases)
@@ -190,8 +155,7 @@ security list-keychains -d user -s "$KEYCHAIN_PATH" "$HOME/Library/Keychains/log
 Run as `$ADMIN_USER`:
 
 ```zsh
-brew install aria2 fastlane cocoapods create-dmg
-brew install xcodesorg/made/xcodes
+# xcodes + aria2 come from nix-darwin; fastlane, cocoapods, create-dmg from `nix develop .#apple`
 
 xcodes list | tail -n 20
 xcodes install <XCODE_VERSION> --experimental-unxip
@@ -205,124 +169,28 @@ xcrun simctl runtime list
 xcrun simctl delete unavailable
 ```
 
-As `ci`, configure headless Xcode defaults and 8 GB concurrency limits (including both spellings of Apple's historical SPM plugin validation key):
-
-```zsh
-defaults write com.apple.dt.Xcode IDEBuildOperationMaxNumberOfConcurrentCompileTasks 4
-defaults write com.apple.dt.Xcode ShowBuildOperationDuration -bool YES
-defaults write com.apple.dt.Xcode IDESkipMacroFingerprintValidation -bool YES
-defaults write com.apple.dt.Xcode IDESkipPackagePluginFingerprintValidatation -bool YES
-defaults write com.apple.dt.Xcode IDESkipPackagePluginFingerprintValidation -bool YES
-```
+The `ci` user's headless Xcode defaults (4 concurrent compile tasks, build durations, skipped macro/plugin fingerprint validation under both spellings of Apple's key) are set by Home Manager's `targets.darwin.defaults` in the `ci-runner` profile.
 
 ---
 
 ## 7. Phase 4 — Nix vs. Xcode Toolchain Isolation & 8 GB Build Lock
 
-Because `flake.nix` uses `pkgs.mkShellNoCC` on Darwin and unsets `DEVELOPER_DIR` / `SDKROOT`, host Xcode works alongside Nix tools. Install these two wrappers into `/Users/Shared/ci-tools/` **as `$ADMIN_USER`** (`chmod 0755`) so `ci` cannot alter them and interactive `$ADMIN_USER` builds share the same mutex:
+Because the devShells use `pkgs.mkShellNoCC` on Darwin and unset `DEVELOPER_DIR` / `SDKROOT`, host Xcode works alongside Nix tools. The two wrappers that used to be copied into `/Users/Shared/ci-tools` are now Nix packages in [`nix/pkgs/ci-tools`](../../nix/pkgs/ci-tools/default.nix), on every Buildbox user's and runner's `PATH`:
 
-1. **`/Users/Shared/ci-tools/ci-build-lock`** (Python `fcntl.flock` mutex, since stock macOS lacks Linux `flock`):
-   ```bash
-   #!/usr/bin/env bash
-   set -euo pipefail
-   LOCK_FILE="${CI_BUILD_LOCK_FILE:-/Users/Shared/ci-lock/xcode.lock}"
-   mkdir -p "$(dirname "$LOCK_FILE")"
-   [ "$#" -gt 0 ] || { echo "Usage: ci-build-lock <command> [args...]" >&2; exit 2; }
-   exec /usr/bin/python3 - "$LOCK_FILE" "$@" <<'PY'
-   import fcntl, os, subprocess, sys, time
-   lock_path, cmd = sys.argv[1], sys.argv[2:]
-   fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o666)
-   try: os.chmod(lock_path, 0o666)
-   except PermissionError: pass
-   try:
-       fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-   except BlockingIOError:
-       print(f"[ci-build-lock] Waiting for active build lock ({lock_path})...", file=sys.stderr, flush=True)
-       t0 = time.monotonic()
-       fcntl.flock(fd, fcntl.LOCK_EX)
-       print(f"[ci-build-lock] Lock acquired after {time.monotonic() - t0:.1f}s.", file=sys.stderr, flush=True)
-   os.ftruncate(fd, 0)
-   os.write(fd, f"pid={os.getpid()} user={os.environ.get('USER','?')} cmd={' '.join(cmd[:4])}\n".encode())
-   sys.exit(subprocess.run(cmd).returncode)
-   PY
-   ```
-2. **`/Users/Shared/ci-tools/ci-xcode-exec`** (free-space guard + `caffeinate -s` + sanitized Apple env):
-   ```bash
-   #!/usr/bin/env bash
-   set -euo pipefail
-   MIN_FREE_GB="${CI_MIN_FREE_GB:-25}"
-   FREE_GB=$(( $(df -k / | awk 'NR==2 {print $4}') / 1024 / 1024 ))
-   if [ "$FREE_GB" -lt "$MIN_FREE_GB" ]; then
-     echo "Aborting: only ${FREE_GB} GiB free on / (minimum ${MIN_FREE_GB} GiB)." >&2
-     exit 1
-   fi
-   exec /Users/Shared/ci-tools/ci-build-lock /usr/bin/caffeinate -s /usr/bin/env \
-     -u DEVELOPER_DIR -u SDKROOT -u CC -u CXX -u LD -u AR \
-     -u NIX_CFLAGS_COMPILE -u NIX_LDFLAGS \
-     -u DYLD_LIBRARY_PATH -u DYLD_FALLBACK_LIBRARY_PATH \
-     DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer" "$@"
-   ```
+1. **`ci-build-lock <cmd...>`**: machine-wide `flock` mutex on `/Users/Shared/ci-lock/xcode.lock` (directory created 1777 by nix-darwin), shared by the admin user's interactive builds and every runner job.
+2. **`ci-xcode-exec <cmd...>`**: aborts below `CI_MIN_FREE_GB` (default 25) free, then runs the command under `ci-build-lock` and `caffeinate -s` with `SDKROOT`, `CC`/`CXX`/`LD`/`AR`, `NIX_*` and `DYLD_*` removed and `DEVELOPER_DIR` pointed at `/Applications/Xcode.app`.
 
 ---
 
 ## 8. Phase 5 — Self-Hosted Runners, Hybrid Control & Defensive CI Design
 
-### 8.1 Register Per-Repo `LaunchAgent` Runners (`ci`)
-Install each repository into its own directory under `~/runners/<repo>` so `./svc.sh` creates distinct `LaunchAgent` plists running inside `ci`'s Aqua GUI session:
+### 8.1 Runners as `ci` LaunchAgents (declarative)
 
-```zsh
-# --- Run inside `ci`'s GUI / SSH session ---
-mkdir -p ~/runners ~/builds/cache
-cd ~/runners
-RUNNER_VER="$(curl -fsSL https://api.github.com/repos/actions/runner/releases/latest | jq -r '.tag_name | ltrimstr("v")')"
-curl -fL -o "actions-runner-osx-arm64-${RUNNER_VER}.tar.gz" \
-  "https://github.com/actions/runner/releases/download/v${RUNNER_VER}/actions-runner-osx-arm64-${RUNNER_VER}.tar.gz"
+Runners are declared in `nix/inventory.nix` (`mac.runners.<name> = { url; labels; ... }`) and become Home Manager LaunchAgents for `ci`, restricted to the Aqua session (`LimitLoadToSessionType = Aqua`) that keychain access, `codesign` and CoreSimulator need. The runner binary is `pkgs.github-runner` from the pinned nixpkgs (no `latest` tarball download, `--disableupdate`), registration reads a chmod-600 token file at start-up, and the LaunchAgent's `PATH` already includes Nix, the CI helpers and system tools, so no `~/runners/<repo>/.env` editing. See [`docs/ci-runners.md`](../ci-runners.md).
 
-# Repeat per repository (e.g., <repo-a>, <repo-b>)
-for repo in <repo-a> <repo-b>; do
-  mkdir -p "$HOME/runners/$repo"
-  tar xzf "actions-runner-osx-arm64-${RUNNER_VER}.tar.gz" -C "$HOME/runners/$repo"
-  cd "$HOME/runners/$repo"
-  ./config.sh \
-    --url "https://github.com/<org>/$repo" \
-    --token "<REG_TOKEN_FOR_$repo>" \
-    --name "macmini-m1-$repo" \
-    --labels "self-hosted,macOS,ARM64,xcode,m1-8gb" \
-    --work "_work" \
-    --replace
-  ./svc.sh install
-  ./svc.sh start
+### 8.2 Hybrid Pause / Resume (`ci-ctl`)
 
-  # Ensure LaunchAgent sees /Users/Shared/ci-tools, Homebrew, and Nix paths
-  env_file="$HOME/runners/$repo/.env"
-  [ -f "$env_file" ] && grep -vE '^(PATH|LANG|LC_ALL|CI_BUILD_LOCK_FILE)=' "$env_file" > "$env_file.tmp" || : > "$env_file.tmp"
-  cat <<'EOF' >> "$env_file.tmp"
-PATH=/Users/ci/bin:/Users/Shared/ci-tools:/opt/homebrew/bin:/opt/homebrew/sbin:/Users/ci/.nix-profile/bin:/nix/var/nix/profiles/default/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
-LANG=en_US.UTF-8
-LC_ALL=en_US.UTF-8
-CI_BUILD_LOCK_FILE=/Users/Shared/ci-lock/xcode.lock
-EOF
-  mv "$env_file.tmp" "$env_file"
-  ./svc.sh stop && ./svc.sh start
-done
-
-rm -f ~/runners/"actions-runner-osx-arm64-${RUNNER_VER}.tar.gz"
-```
-
-### 8.2 Hybrid Pause / Resume Helper (`/Users/ci/bin/ci-ctl`)
-```zsh
-cat <<'EOF' > /Users/ci/bin/ci-ctl
-#!/usr/bin/env zsh
-set -euo pipefail
-action="${1:-status}"
-for r in "$HOME"/runners/*(N/); do
-  [ -x "$r/svc.sh" ] || continue
-  echo "=== $(basename "$r") ==="
-  (cd "$r" && ./svc.sh "$action") || true
-done
-EOF
-chmod +x /Users/ci/bin/ci-ctl
-```
+`ci-ctl stop | start | status` (from `ci-tools`) boots out or bootstraps the `ci` user's runner LaunchAgents before and after heavy interactive work.
 
 ### 8.3 Generic Defensive `xcode-ci.yml` & Release Signing Pattern
 - **Never** trigger `self-hosted` jobs on `pull_request` or `pull_request_target`; restrict to `push` (`main` / `v*`) and `workflow_dispatch`.
@@ -391,47 +259,7 @@ jobs:
 
 ## 9. Phase 6 — Automated 256 GB Disk Hygiene (`ci-janitor.sh`)
 
-Schedule weekly cleanup under `ci` (`~/Library/LaunchAgents/local.ci.janitor.plist`):
-
-```zsh
-cat <<'EOF' > /Users/ci/bin/ci-janitor.sh
-#!/usr/bin/env zsh
-set -euo pipefail
-echo "[ci-janitor] Starting cleanup at $(date -Iseconds)"
-df -h /
-
-find "$HOME/Library/Developer/Xcode/DerivedData" -mindepth 1 -maxdepth 1 -mtime +7 -exec rm -rf {} + 2>/dev/null || true
-find "$HOME/Library/Developer/Xcode/Archives" -mindepth 1 -maxdepth 2 -mtime +14 -exec rm -rf {} + 2>/dev/null || true
-find "$HOME/Library/Developer/Xcode/iOS DeviceSupport" -mindepth 1 -maxdepth 1 -mtime +30 -exec rm -rf {} + 2>/dev/null || true
-
-xcrun simctl delete unavailable 2>/dev/null || true
-rm -rf "$HOME/Library/Developer/CoreSimulator/Caches/"* 2>/dev/null || true
-rm -rf "$HOME/Library/Caches/CocoaPods/"* 2>/dev/null || true
-find "$HOME/runners" -path "*/_diag/*" -mtime +7 -delete 2>/dev/null || true
-find "$HOME/runners" -path "*/_work/_temp/*" -mtime +2 -delete 2>/dev/null || true
-find "$HOME/builds" -mindepth 1 -maxdepth 1 -mtime +14 -exec rm -rf {} + 2>/dev/null || true
-
-. '/nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh'
-nix-collect-garbage --delete-older-than 14d || true
-df -h /
-EOF
-chmod +x /Users/ci/bin/ci-janitor.sh
-
-cat <<'EOF' > ~/Library/LaunchAgents/local.ci.janitor.plist
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>local.ci.janitor</string>
-  <key>ProgramArguments</key><array><string>/Users/ci/bin/ci-janitor.sh</string></array>
-  <key>StartCalendarInterval</key><dict><key>Weekday</key><integer>0</integer><key>Hour</key><integer>4</integer><key>Minute</key><integer>0</integer></dict>
-  <key>StandardOutPath</key><string>/Users/ci/Library/Logs/ci-janitor.log</string>
-  <key>StandardErrorPath</key><string>/Users/ci/Library/Logs/ci-janitor.err.log</string>
-</dict>
-</plist>
-EOF
-launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/local.ci.janitor.plist
-```
+`ci-janitor` (from `ci-tools`) runs weekly (Sunday 04:00) as a Home Manager LaunchAgent for `ci` and prunes DerivedData (>7 days), Archives (>14 days), iOS DeviceSupport (>30 days), unavailable simulators, CoreSimulator/CocoaPods caches, runner `_diag`/`_temp` leftovers and the user's Nix profile generations older than 14 days. Logs go to `~/Library/Logs/buildbox/ci-janitor.log`.
 
 ---
 

@@ -33,9 +33,9 @@ Keep two completely separate sibling repositories with **no shared Git commits**
 └── my-app/                    # Downstream project repos referencing ../buildbox
 ```
 
-### How `host/apply_host_tuning.sh` Integrates Automatically
+### How `buildbox-host-switch` Integrates Automatically
 
-[`../host/apply_host_tuning.sh`](../host/apply_host_tuning.sh) checks for the private repo automatically when recording `ostree admin config-diff`:
+`buildbox-host-switch` ([`../nix/modules/host/switch.sh`](../nix/modules/host/switch.sh), run from the repo root) checks for the private repo automatically when recording `ostree admin config-diff`:
 1. If `$BUILDBOX_PRIVATE_DIR` is exported, snapshots are written there.
 2. Otherwise, if `../buildbox-private` exists beside `buildbox`, snapshots are written into `../buildbox-private/hosts/<host>/ostree-etc-diff.txt`.
 3. Otherwise, snapshots fall back to gitignored `.local/state/ostree-etc-diff.txt` inside `buildbox`.

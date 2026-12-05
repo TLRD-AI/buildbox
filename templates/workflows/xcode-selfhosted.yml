@@ -1,0 +1,59 @@
+# Copy into <app-repo>/.github/workflows/ to build on the Buildbox Mac runner.
+#
+# Defensive rules for self-hosted runners (assume the repo could be public):
+#   - NEVER trigger on pull_request / pull_request_target: a fork PR would run
+#     arbitrary code as the ci user on your Mac.
+#   - Signing secrets live in the "apple-release" GitHub Environment with
+#     required reviewers, so no unreviewed job can read them.
+#   - ci-xcode-exec (on the runner's PATH from nix/pkgs/ci-tools) takes the
+#     machine-wide build lock, checks free disk and strips Nix env from Xcode.
+name: Apple & Xcode CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: xcode-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Lean Darwin devShell (no Python/Docker) from a pinned Buildbox revision.
+  BUILDBOX_SHELL: github:TLRD-AI/buildbox/<pinned-rev>#apple
+
+jobs:
+  build-unsigned:
+    runs-on: [self-hosted, macOS, ARM64, xcode]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          clean: true
+          persist-credentials: false
+      - name: Build iOS target (unsigned, Simulator)
+        run: |
+          nix develop "$BUILDBOX_SHELL" -c ci-xcode-exec xcodebuild build \
+            -scheme "<IOS_SCHEME>" \
+            -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -jobs 4 -skipMacroValidation -skipPackagePluginValidation \
+            COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY=""
+
+  release:
+    needs: build-unsigned
+    if: startsWith(github.ref, 'refs/tags/v')
+    environment: apple-release
+    runs-on: [self-hosted, macOS, ARM64, xcode]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          clean: true
+          persist-credentials: false
+      # Use an ephemeral keychain under $RUNNER_TEMP and delete it in an
+      # always() step; see docs/plans/plan-5-macos-ci-xcode.md section 8.3.
+      - name: Signed archive & notarize / upload
+        run: nix develop "$BUILDBOX_SHELL" -c ci-xcode-exec fastlane release

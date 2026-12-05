@@ -2,7 +2,7 @@
 
 **Goal:** Let the Fedora Kinoite workstation run GitHub Actions jobs for the **private TLRD-AI repositories**, with zero `rpm-ostree` layering, no root, and no secrets in the repo or `/nix/store`.
 
-**Shape:** One org-level runner (`fedora-kinoite`) from nixpkgs' pinned `github-runner`, run by the Home Manager module [`nix/modules/home/github-runner.nix`](../../nix/modules/home/github-runner.nix) as a rootless `systemd --user` service with linger. Jobs see the user's Nix profile (so `nix develop -c ...` works) and rootless Podman as `docker`.
+**Shape:** One org-level runner (`fedora-kinoite`) from nixpkgs' pinned `github-runner`, declared under `fedora.runners` in [`nix/inventory.nix`](../../nix/inventory.nix) with `user = "bmw"` and run by the shared runner module [`nix/modules/home/ci-runner.nix`](../../nix/modules/home/ci-runner.nix) as a rootless `systemd --user` service (`github-runner-fedora-kinoite.service`) with linger. Jobs see the user's Nix profile (so `nix develop -c ...` works) and rootless Podman as `docker`.
 
 ---
 
@@ -24,7 +24,7 @@
 
 | Path | Contents |
 | :--- | :--- |
-| `~/.config/github-runner/registration-token` | One-time token (chmod 600). Deleted automatically after registration |
+| `~/.config/github-runner/registration-token` | One-time token (chmod 600). Deleted automatically after registration (a PAT is kept) |
 | `~/.local/share/github-runner/` | `RUNNER_ROOT`: `.runner`, `.credentials*`, `_diag/` logs. Never commit or sync |
 | `~/.cache/github-runner/_work/` | Job checkouts and `_temp`. Janitor drops checkouts idle for 14 days |
 
@@ -52,27 +52,27 @@ install -d -m 700 ~/.config/github-runner
   gh api -X POST orgs/TLRD-AI/actions/runners/registration-token --jq .token \
     > ~/.config/github-runner/registration-token )
 
-# 3. Activate the Home Manager generation (installs the unit + janitor timer)
+# 3. Activate the Home Manager generation (installs, enables and starts the unit + janitor timer)
 cd ~/Documents/dev/box/buildbox
-nix run home-manager/master -- switch --flake .#fedora-kinoite
+nix run .#home-manager -- switch --flake .#bmw@fedora-kinoite
 
-# 4. Keep user services running without an active login, then start
-loginctl enable-linger "$USER"
-systemctl --user daemon-reload
-systemctl --user enable --now github-runner.service github-runner-janitor.timer
+# 4. Linger is declared: host-switch enables it for every user that has runners
+nix build .#host-switch && sudo ./result/bin/buildbox-host-switch
 systemctl --user enable --now podman.socket   # for `docker` / container jobs
 
 # 5. Optional: drop the extra scope again
 gh auth refresh -h github.com -r admin:org
 ```
 
-> This is the first Home Manager activation on the Fedora host. The `fedora-kinoite` config force-disables Home Manager's `filebrowser-quantum` and `pangolin-newt` services because those already run as Podman Quadlets, so the switch only adds the runner, the janitor, and the `home-manager` CLI. If activation reports an existing file it would clobber, move that file aside and switch again.
+> FileBrowser and Newt now run only as Home Manager services (the Podman Quadlets were removed), so stop and remove the Quadlets first: see [`docs/migration-declarative.md`](../migration-declarative.md). If activation reports an existing file it would clobber, move that file aside and switch again.
+>
+> A runner registered with the earlier `github-runner.service` is adopted as is: the state and work paths are unchanged, so no new token is needed.
 
 ### Verify
 
 ```bash
-systemctl --user status github-runner.service
-journalctl --user -u github-runner.service -n 50
+systemctl --user status github-runner-fedora-kinoite.service
+journalctl --user -u github-runner-fedora-kinoite.service -n 50
 gh api orgs/TLRD-AI/actions/runners --jq '.runners[] | "\(.name) \(.status) \(.busy)"'   # needs admin:org
 ls ~/.config/github-runner/   # registration-token should be gone
 ```
@@ -102,25 +102,25 @@ jobs:
 
 ## 5. Maintenance and Rollback
 
-- **Runner version:** GitHub refuses runners that fall too far behind the latest release. Bump nixpkgs at least monthly (`nix flake update nixpkgs`, then `home-manager switch`). `systemctl --user restart github-runner` picks up the new store path.
-- **Disk:** `systemctl --user start github-runner-janitor` runs a cleanup now. Tune `workRetentionDays`, `memoryHigh`, and `memoryMax` in `flake.nix`.
-- **Pause for heavy desktop work:** `systemctl --user stop github-runner` (a running job is cancelled after 5 minutes).
+- **Runner version:** GitHub refuses runners that fall too far behind the latest release. Bump nixpkgs at least monthly (`nix flake update nixpkgs`, then `home-manager switch`). Home Manager restarts the service on the new store path.
+- **Disk:** `systemctl --user start ci-janitor` runs a cleanup now. Tune `workRetentionDays` and `serviceConfig` (`MemoryHigh`, `MemoryMax`, ...) on the runner in `nix/inventory.nix`.
+- **Pause for heavy desktop work:** `systemctl --user stop github-runner-fedora-kinoite` (a running job is cancelled after 5 minutes).
 - **Re-register** (for example after removing the runner in GitHub): stop the service, `rm -rf ~/.local/share/github-runner`, write a fresh token as in §3, start it again.
 - **Remove completely:**
   ```bash
-  systemctl --user disable --now github-runner.service github-runner-janitor.timer
+  systemctl --user stop github-runner-fedora-kinoite.service
   TOKEN=$(gh api -X POST orgs/TLRD-AI/actions/runners/remove-token --jq .token)
   RUNNER_ROOT=~/.local/share/github-runner "$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#github-runner)/bin/config.sh" remove --token "$TOKEN"
   unset TOKEN
   rm -rf ~/.local/share/github-runner ~/.cache/github-runner
   ```
-  Then set `buildbox.services.githubRunner.enable = false` in `flake.nix` and switch.
+  Then delete the `fedora-kinoite` entry from `fedora.runners` in `nix/inventory.nix` and switch.
 
 ---
 
 ## 6. Later Hardening Options
 
-- **Dedicated `ci` user** (like Plan 5's Mac mini): isolates jobs from `bmw`'s SSH keys, `gh` token, and browser profile. Needs `useradd` + linger as root, so it was deferred.
+- **Dedicated `ci` user** (like Plan 5's Mac mini): isolates jobs from `bmw`'s SSH keys, `gh` token, and browser profile. Now a one-line change: drop `user = "bmw"` from the runner (it then runs as `ciUser`), `sudo useradd --create-home ci`, and switch `ci@fedora-kinoite`. See [`docs/ci-runners.md`](../ci-runners.md).
 - **Ephemeral runners** via a GitHub App that mints registration tokens, so every job starts from a clean runner state.
 - **Containerised jobs** with the runner itself inside a rootless Podman Quadlet, for stronger filesystem isolation.
 
@@ -129,7 +129,7 @@ jobs:
 ## 7. Completion Checklist
 
 - [ ] Default runner group has **Allow public repositories** off.
-- [ ] `github-runner.service` is active and the runner is **Idle** in org settings.
+- [ ] `github-runner-fedora-kinoite.service` is active and the runner is **Idle** in org settings.
 - [ ] `~/.config/github-runner/registration-token` no longer exists.
 - [ ] A test workflow in one private repo runs `nix develop -c ...` on `[self-hosted, kinoite]` and passes.
-- [ ] `github-runner-janitor.timer` is listed in `systemctl --user list-timers`.
+- [ ] `ci-janitor.timer` is listed in `systemctl --user list-timers`.

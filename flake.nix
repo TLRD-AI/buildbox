@@ -1,314 +1,287 @@
 {
-  description = "Exemplar cross-platform Nix devShell (Fedora Atomic Linux + Apple Silicon macOS + Devcontainer + CI)";
+  description = "Buildbox: declarative CI/CD + dev machines (Fedora Atomic + Determinate Nix, Apple Silicon macOS runner, devcontainer)";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    flake-utils.url = "github:numtide/flake-utils";
+    # One stable channel for every machine. `nixpkgs-YY.MM` is the release channel
+    # Hydra gates on both Linux and Darwin builds (unlike `nixos-*`, which only
+    # waits for NixOS tests), so the Mac never lands on an uncached revision.
+    # Bumps arrive as reviewed PRs from .github/workflows/update-flake-lock.yml.
+    nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-26.11";
     home-manager = {
-      url = "github:nix-community/home-manager";
+      url = "github:nix-community/home-manager/release-26.11";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     nix-darwin = {
-      url = "github:LnL7/nix-darwin";
+      url = "github:nix-darwin/nix-darwin/nix-darwin-26.11";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };
 
-  outputs = { self, nixpkgs, flake-utils, home-manager, nix-darwin }:
+  outputs =
+    {
+      self,
+      nixpkgs,
+      home-manager,
+      nix-darwin,
+    }:
     let
-      supportedSystems = [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ];
+      inherit (nixpkgs) lib;
+      inventory = import ./nix/inventory.nix;
 
-      mkBuildboxHome =
+      supportedSystems = [
+        "x86_64-linux"
+        "aarch64-linux"
+        "aarch64-darwin"
+      ];
+      forAllSystems =
+        f: lib.genAttrs supportedSystems (system: f system nixpkgs.legacyPackages.${system});
+
+      overlay = import ./nix/pkgs/overlay.nix;
+      # Unfree packages are opted in by name only (Anthropic's Claude Desktop binary).
+      nixpkgsConfig.allowUnfreePredicate =
+        pkg:
+        builtins.elem (lib.getName pkg) [
+          "claude-desktop"
+          "claude-desktop-unwrapped"
+        ];
+      pkgsFor =
+        system:
+        import nixpkgs {
+          inherit system;
+          overlays = [ overlay ];
+          config = nixpkgsConfig;
+        };
+
+      # Inventory runners run as `ciUser` unless they set `user`.
+      runnersFor =
+        host: username:
+        lib.mapAttrs (_: r: removeAttrs r [ "user" ]) (
+          lib.filterAttrs (_: r: (r.user or host.ciUser) == username) host.runners
+        );
+      runnerUsers = host: lib.unique (map (r: r.user or host.ciUser) (lib.attrValues host.runners));
+
+      homeModules = ./nix/modules/home;
+
+      # Standalone Home Manager (Fedora: Home Manager is the only Nix-native way to
+      # own a user's services on a non-NixOS host).
+      mkHome =
         {
           system,
           username,
-          homeDirectory ? null,
+          profile,
+          runners ? { },
           extraModules ? [ ],
         }:
-        let
-          pkgs = import nixpkgs { inherit system; };
-          resolvedHomeDir =
-            if homeDirectory != null then
-              homeDirectory
-            else if pkgs.stdenv.hostPlatform.isDarwin then
-              "/Users/${username}"
-            else
-              "/home/${username}";
-        in
         home-manager.lib.homeManagerConfiguration {
-          inherit pkgs;
+          pkgs = pkgsFor system;
           modules = [
-            ./nix/modules/home
-            ./nix/hosts/mobile-services.nix
+            homeModules
             {
               home = {
                 inherit username;
-                homeDirectory = resolvedHomeDir;
+                homeDirectory = if lib.hasSuffix "darwin" system then "/Users/${username}" else "/home/${username}";
                 stateVersion = "24.11";
               };
               programs.home-manager.enable = true;
+              buildbox.profile = profile;
+              buildbox.ciRunner = lib.mkIf (runners != { }) {
+                enable = true;
+                inherit runners;
+              };
             }
-          ] ++ extraModules;
+          ]
+          ++ extraModules;
         };
 
-      # Unfree packages are opted in by name only (Anthropic's Claude Desktop binary).
-      allowedUnfree = [ "claude-desktop" "claude-desktop-unwrapped" ];
-      nixpkgsConfig = {
-        allowUnfreePredicate = pkg: builtins.elem (nixpkgs.lib.getName pkg) allowedUnfree;
+      # The Fedora /etc layer: plain Nix module, rendered to a file tree and applied
+      # by `nix run .#host-switch` (see nix/modules/host/default.nix for why this is
+      # not system-manager).
+      mkFedoraHost =
+        host:
+        lib.evalModules {
+          specialArgs.pkgs = pkgsFor host.system;
+          modules = [
+            ./nix/modules/host
+            {
+              buildbox.host = {
+                inherit (host) workload;
+                lingerUsers = lib.unique ([ host.ciUser ] ++ runnerUsers host);
+                kernelModules = host.kernelModules or [ ];
+                kvmUsers = host.kvmUsers or [ ];
+                nix.trustedUsers = [
+                  "root"
+                  host.user
+                ];
+              };
+            }
+          ];
+        };
+
+      fedoraHost = mkFedoraHost inventory.fedora;
+
+      mkDarwin =
+        host:
+        nix-darwin.lib.darwinSystem {
+          specialArgs = { inherit host; };
+          modules = [
+            {
+              nixpkgs.overlays = [ overlay ];
+            }
+            ./nix/modules/darwin
+            ./nix/hosts/mac-mini.nix
+            home-manager.darwinModules.home-manager
+            {
+              home-manager = {
+                useGlobalPkgs = true;
+                useUserPackages = true;
+                sharedModules = [
+                  homeModules
+                  {
+                    home.stateVersion = "24.11";
+                    programs.home-manager.enable = true;
+                  }
+                ];
+                users =
+                  lib.genAttrs
+                    (lib.unique (
+                      [
+                        host.user
+                        host.ciUser
+                      ]
+                      ++ runnerUsers host
+                    ))
+                    (
+                      u:
+                      let
+                        runners = runnersFor host u;
+                      in
+                      {
+                        buildbox.profile = if u == host.ciUser then "ci-runner" else "workstation";
+                        buildbox.ciRunner = lib.mkIf (runners != { }) {
+                          enable = true;
+                          inherit runners;
+                        };
+                      }
+                    );
+              };
+            }
+          ];
+        };
+    in
+    {
+      overlays.default = overlay;
+      homeModules.default = homeModules;
+      darwinModules.default = ./nix/modules/darwin;
+      lib = {
+        inherit
+          inventory
+          mkHome
+          mkDarwin
+          mkFedoraHost
+          ;
       };
 
-      perSystem = flake-utils.lib.eachSystem supportedSystems (system:
-      let
-        pkgs = import nixpkgs { inherit system; config = nixpkgsConfig; };
-        isLinux = pkgs.stdenv.hostPlatform.isLinux;
-        hostNvidiaGl = import ./nix/lib/host-nvidia-gl.nix;
-
-        # On macOS (Darwin), use mkShellNoCC so Nix does not inject its own Apple
-        # clang-wrapper, DEVELOPER_DIR, or SDKROOT over host /Applications/Xcode.app.
-        mkDevShell = if isLinux then pkgs.mkShell else pkgs.mkShellNoCC;
-
-        # Shared C/native libraries needed by Python PDF/imaging/DB wheels
-        # (e.g., WeasyPrint, Pillow, psycopg) exposed via LD_LIBRARY_PATH / DYLD_FALLBACK_LIBRARY_PATH.
-        nativeLibs = with pkgs; [
-          pango
-          cairo
-          gdk-pixbuf
-          harfbuzz
-          fontconfig
-          glib
-          libffi
-          openssl
-          zlib
-          libjpeg
-          postgresql.lib
-        ] ++ pkgs.lib.optionals isLinux [
-          # Prebuilt manylinux Python wheels frequently link against libstdc++.so.6
-          stdenv.cc.cc.lib
-        ];
-
-        # Wrap nixpkgs Chromium on Linux so non-NixOS GPU hosts (such as Fedora Atomic
-        # with proprietary NVIDIA drivers) expose ONLY host NVIDIA GL/EGL vendor libraries
-        # without leaking host glibc into LD_LIBRARY_PATH, while GPU-less containers
-        # and CI runners fall back cleanly to SwiftShader software WebGL.
-        buildboxChromium = pkgs.writeShellScriptBin "chromium" ''
-          set -euo pipefail
-          real_chromium="${pkgs.chromium}/bin/chromium"
-
-          # NixOS hosts already expose drivers at /run/opengl-driver/lib
-          if [ -e /run/opengl-driver/lib ]; then
-            exec "$real_chromium" "$@"
-          fi
-
-          ${hostNvidiaGl}
-
-          # Allow forcing software WebGL via BUILDBOX_CHROME_SOFTWARE_GL=1
-          force_sw="''${BUILDBOX_CHROME_SOFTWARE_GL:-''${TLRD_CHROME_SOFTWARE_GL:-0}}"
-
-          if buildbox_setup_host_nvidia_gl "" buildbox-nix-gl; then
-            exec "$real_chromium" "$@"
-          fi
-
-          # Headless / container / CI fallback: swap ANGLE GL for SwiftShader when no GPU
-          # render node is present or software GL was explicitly requested.
-          if [ "$force_sw" = "1" ] || { [ ! -e /dev/nvidia0 ] && ! ls /dev/dri/renderD* >/dev/null 2>&1; }; then
-            for arg in "$@"; do
-              if [ "$arg" = "--use-angle=gl" ]; then
-                exec "$real_chromium" "$@" --use-angle=swiftshader --enable-unsafe-swiftshader
-              fi
-            done
-          fi
-
-          exec "$real_chromium" "$@"
-        '';
-      in {
-        devShells = {
-          default = mkDevShell {
-            packages = with pkgs; [
-              python315
-              uv
-              nodejs_22
-              flutter
-              brotli
-              gzip
-              ripgrep
-              fd
-              binaryen
-              jq
-              shellcheck
-              ffmpeg
-              imagemagick
-              optipng
-              oxipng
-              cloc
-              docker-client
-              docker-compose
-              docker-buildx
-            ] ++ nativeLibs ++ pkgs.lib.optionals isLinux [
-              buildboxChromium
-            ] ++ pkgs.lib.optionals (!isLinux) [
-              bashInteractive
-              cocoapods
-              fastlane
-              xcbeautify
-              create-dmg
+      packages = forAllSystems (
+        system: _:
+        let
+          pkgs = pkgsFor system;
+        in
+        {
+          inherit (pkgs)
+            filebrowser-quantum
+            fosrl-newt
+            ci-tools
+            ai-session
+            ;
+          # Same Home Manager revision as flake.lock: `nix run .#home-manager -- switch --flake .#<user>@<host>`
+          home-manager = home-manager.packages.${system}.home-manager;
+          # direnv + nix-direnv pinned by flake.lock, consumed by the devcontainer
+          devcontainer-tools = pkgs.buildEnv {
+            name = "buildbox-devcontainer-tools";
+            paths = [
+              pkgs.direnv
+              pkgs.nix-direnv
             ];
-
-            shellHook = ''
-              # Enable Python 3.15 experimental copy-and-patch JIT and skip duplicate Puppeteer downloads
-              export PYTHON_JIT="''${PYTHON_JIT:-1}"
-              export PUPPETEER_SKIP_DOWNLOAD="''${PUPPETEER_SKIP_DOWNLOAD:-1}"
-              export PUB_CACHE="''${PUB_CACHE:-$HOME/.cache/pub-cache}"
-
-              ${pkgs.lib.optionalString isLinux ''
-                export DJANGO_TEST_PARALLEL="''${DJANGO_TEST_PARALLEL:-$(nproc 2>/dev/null || echo 8)}"
-                export CHROME_BIN="${buildboxChromium}/bin/chromium"
-                # Route `docker` CLI to rootless Podman socket when active and DOCKER_HOST is unset
-                if [ -z "''${DOCKER_HOST:-}" ] && [ -S "/run/user/$(id -u)/podman/podman.sock" ]; then
-                  export DOCKER_HOST="unix:///run/user/$(id -u)/podman/podman.sock"
-                fi
-                # Rootless Podman's Docker-compat socket builds natively via Buildah;
-                # disabling BuildKit/Bake avoids crun oom_score_adj EACCES in buildkit containers
-                # and Buildx Bake fs-entitlement errors on @devcontainers/cli temp Dockerfiles.
-                case "''${DOCKER_HOST:-}" in
-                  *podman/podman.sock*)
-                    export DOCKER_BUILDKIT="''${DOCKER_BUILDKIT:-0}"
-                    export COMPOSE_BAKE="''${COMPOSE_BAKE:-false}"
-                    ;;
-                esac
-                export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath nativeLibs}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-              ''}
-
-              ${pkgs.lib.optionalString (!isLinux) ''
-                # Prevent Nix wrapper env vars from shadowing /Applications/Xcode.app on macOS
-                unset DEVELOPER_DIR SDKROOT NIX_CFLAGS_COMPILE NIX_LDFLAGS
-                # Cap parallel workers to match 4 Performance cores on 8 GB Apple Silicon Macs
-                export DJANGO_TEST_PARALLEL="''${DJANGO_TEST_PARALLEL:-4}"
-                export FLUTTER_TEST_CONCURRENCY="''${FLUTTER_TEST_CONCURRENCY:-4}"
-                if [ -z "''${CHROME_BIN:-}" ]; then
-                  if [ -x "/Applications/Nix Apps/Google Chrome.app/Contents/MacOS/Google Chrome" ]; then
-                    export CHROME_BIN="/Applications/Nix Apps/Google Chrome.app/Contents/MacOS/Google Chrome"
-                  else
-                    export CHROME_BIN="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-                  fi
-                fi
-                # Required when Python multiprocessing uses fork() after macOS Obj-C runtime init
-                export OBJC_DISABLE_INITIALIZE_FORK_SAFETY="''${OBJC_DISABLE_INITIALIZE_FORK_SAFETY:-YES}"
-                # Note: run scripts via Nix's `bash` rather than `/usr/bin/env bash` so Apple SIP
-                # does not strip DYLD_FALLBACK_LIBRARY_PATH.
-                export DYLD_FALLBACK_LIBRARY_PATH="${pkgs.lib.makeLibraryPath nativeLibs}''${DYLD_FALLBACK_LIBRARY_PATH:+:$DYLD_FALLBACK_LIBRARY_PATH}"
-              ''}
-            '';
           };
-        } // pkgs.lib.optionalAttrs (!isLinux) {
-          # Lightweight Darwin-only shell for Apple/Xcode CI without Python/nativeLibs/Docker
-          apple = mkDevShell {
-            packages = with pkgs; [
-              bashInteractive
-              flutter
-              nodejs_22
-              cocoapods
-              fastlane
-              xcbeautify
-              create-dmg
-              ripgrep
-              fd
-              jq
-              shellcheck
-            ];
+        }
+        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          # `nix profile add .#claude-desktop` without Home Manager (plan 6)
+          inherit (pkgs) claude-desktop;
+        }
+        // lib.optionalAttrs (system == inventory.fedora.system) {
+          host-switch = fedoraHost.config.build.switch;
+          host-etc = fedoraHost.config.build.etc;
+        }
+      );
 
-            shellHook = ''
-              export PUPPETEER_SKIP_DOWNLOAD="''${PUPPETEER_SKIP_DOWNLOAD:-1}"
-              export PUB_CACHE="''${PUB_CACHE:-$HOME/.cache/pub-cache}"
-              unset DEVELOPER_DIR SDKROOT NIX_CFLAGS_COMPILE NIX_LDFLAGS
-              export FLUTTER_TEST_CONCURRENCY="''${FLUTTER_TEST_CONCURRENCY:-4}"
-              export OBJC_DISABLE_INITIALIZE_FORK_SAFETY="''${OBJC_DISABLE_INITIALIZE_FORK_SAFETY:-YES}"
-            '';
-          };
-        };
-
-        packages = {
-          inherit (pkgs) filebrowser-quantum;
-          fosrl-newt = pkgs.callPackage ./nix/pkgs/fosrl-newt.nix { };
-        } // pkgs.lib.optionalAttrs isLinux {
-          claude-desktop = pkgs.callPackage ./nix/pkgs/claude-desktop { };
+      apps = lib.genAttrs [ inventory.fedora.system ] (system: {
+        host-switch = {
+          type = "app";
+          program = lib.getExe self.packages.${system}.host-switch;
+          meta.description = "Apply the declarative Fedora /etc layer (records /etc/.git snapshots)";
         };
       });
 
-      macMiniHome = mkBuildboxHome {
-        system = "aarch64-darwin";
-        username = "bmw";
-      };
-
-      ciMacMiniHome = mkBuildboxHome {
-        system = "aarch64-darwin";
-        username = "ci";
-        extraModules = [
-          ({ lib, ... }: {
-            # Non-admin CI runner uses the dev environment without duplicating host tunnel/WebDAV ports
-            buildbox.services.filebrowserQuantum.enable = lib.mkForce false;
-            buildbox.services.pangolinNewt.enable = lib.mkForce false;
-          })
-        ];
-      };
-
-      fedoraHome = mkBuildboxHome {
-        system = "x86_64-linux";
-        username = "bmw";
-        extraModules = [
-          ({ lib, ... }: {
-            # Fedora runs FileBrowser + Newt as rootless Podman Quadlets (host/containers/systemd),
-            # so Home Manager must not start duplicate native services on the same ports.
-            buildbox.services.filebrowserQuantum.enable = lib.mkForce false;
-            buildbox.services.pangolinNewt.enable = lib.mkForce false;
-          })
-          {
-            # Org-level runner for private TLRD-AI repos (plan 7). Public repos stay on
-            # GitHub-hosted runners: keep "Allow public repositories" off on the Default group.
-            buildbox.services.githubRunner = {
-              enable = true;
-              url = "https://github.com/TLRD-AI";
-              name = "fedora-kinoite";
-              labels = [ "kinoite" "nix" ];
-            };
-          }
-        ];
-      };
-
-      macMiniDarwin = nix-darwin.lib.darwinSystem {
-        modules = [
-          ./nix/hosts/mac-mini.nix
-          home-manager.darwinModules.home-manager
-          {
-            home-manager = {
-              useGlobalPkgs = true;
-              useUserPackages = true;
-              users.bmw = {
-                imports = [
-                  ./nix/modules/home
-                  ./nix/hosts/mobile-services.nix
-                ];
-                home.stateVersion = "24.11";
-                programs.home-manager.enable = true;
-              };
-            };
-          }
-        ];
-      };
-    in
-    perSystem // {
-      homeManagerModules.default = import ./nix/modules/home;
-
-      darwinConfigurations = {
-        "Benjamins-Mac-mini" = macMiniDarwin;
-        "mac-mini" = macMiniDarwin;
-      };
+      devShells = forAllSystems (system: _: import ./nix/devshells.nix { pkgs = pkgsFor system; });
 
       homeConfigurations = {
-        "mac-mini" = macMiniHome;
-        "bmw@Benjamins-Mac-mini" = macMiniHome;
-        "ci@macmini-ci" = ciMacMiniHome;
-        "fedora-kinoite" = fedoraHome;
-        "bmw@fedora-kinoite" = fedoraHome;
+        "${inventory.fedora.user}@${inventory.fedora.hostname}" = mkHome {
+          inherit (inventory.fedora) system;
+          username = inventory.fedora.user;
+          profile = "workstation";
+          runners = runnersFor inventory.fedora inventory.fedora.user;
+          extraModules = [
+            { buildbox.workstation.claudeDesktop.enable = inventory.fedora.claudeDesktop or false; }
+          ];
+        };
+        "${inventory.fedora.ciUser}@${inventory.fedora.hostname}" = mkHome {
+          inherit (inventory.fedora) system;
+          username = inventory.fedora.ciUser;
+          profile = "ci-runner";
+          runners = runnersFor inventory.fedora inventory.fedora.ciUser;
+        };
       };
+
+      darwinConfigurations.${inventory.mac.hostname} = mkDarwin inventory.mac;
+
+      checks = forAllSystems (
+        system: pkgs:
+        let
+          shells = self.devShells.${system};
+        in
+        {
+          devshell-default = shells.default;
+          ci-tools = self.packages.${system}.ci-tools;
+          shellcheck = import ./nix/tests/shellcheck.nix {
+            inherit pkgs;
+            src = self;
+          };
+          # Exercises the runner module with a real runner definition
+          ci-runner-module =
+            (mkHome {
+              inherit system;
+              username = "ci";
+              profile = "ci-runner";
+              runners.example = {
+                url = "https://github.com/example/example";
+                labels = [ "buildbox-test" ];
+              };
+            }).activationPackage;
+        }
+        // lib.optionalAttrs (system == inventory.fedora.system) {
+          host-etc = self.packages.${system}.host-etc;
+          host-switch = self.packages.${system}.host-switch;
+          home-fedora-user =
+            self.homeConfigurations."${inventory.fedora.user}@${inventory.fedora.hostname}".activationPackage;
+          home-fedora-ci =
+            self.homeConfigurations."${inventory.fedora.ciUser}@${inventory.fedora.hostname}".activationPackage;
+        }
+        // lib.optionalAttrs (system == inventory.mac.system) {
+          devshell-apple = shells.apple;
+          darwin-mac = self.darwinConfigurations.${inventory.mac.hostname}.system;
+        }
+      );
+
+      formatter = forAllSystems (_: pkgs: pkgs.nixfmt);
     };
 }

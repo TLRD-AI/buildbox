@@ -8,6 +8,7 @@ on:
       - ".devcontainer/**"
       - "flake.nix"
       - "flake.lock"
+      - "nix/**"
       - ".env.example"
       - "scripts/**"
       - ".github/workflows/devcontainer-ci.yml"
@@ -29,12 +30,14 @@ jobs:
       # temporary generated Dockerfile-with-features under /tmp
       BUILDX_BAKE_ENTITLEMENTS_FS: "0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Initialize host Compose override and .env before devcontainer build
         run: bash .devcontainer/init-host.sh
 
       - name: Build, start, and verify Nix devcontainer
-        uses: devcontainers/ci@v0.3
+        uses: devcontainers/ci@513af61f4de4f75d37e4438f184ba4358f0fc1ca # v0.3.1900000450
         with:
           runCmd: BUILDBOX_CHROME_SOFTWARE_GL=1 bash scripts/verify.sh

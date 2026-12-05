@@ -17,18 +17,17 @@ This guide shows how `buildbox` turns a Fedora Atomic workstation into a **phone
                 v
   +---------------------------+
   |  Pangolin Control Plane   |  (Self-hosted VPS, e.g. https://pangolin.example.com)
-  |  * Private HTTP Resource  |---> http://filebrowser:8080
-  |  * Private TCP Resource   |---> <host>:22 (key-only sshd)
+  |  * Private HTTP Resource  |---> http://127.0.0.1:8080
+  |  * Private TCP Resource   |---> 127.0.0.1:22 (key-only sshd)
   +-------------+-------------+
                 |  Outbound-only Newt tunnel (no router port forwarding)
                 v
   +-------------------------------------------------------------------+
   |  Fedora Atomic Workstation (loginctl enable-linger "$USER")       |
   |                                                                   |
-  |  [Output Plane] Rootless Podman Quadlets (pangolin.network)       |
-  |   * newt.container         (userspace WireGuard site connector)   |
-  |   * filebrowser.container  (10.89.42.10:8080 + 127.0.0.1:8080)    |
-  |     -> mounts ~/Documents/dev:/srv/dev:rw (SecurityLabelDisable)  |
+  |  [Output Plane] Home Manager systemd --user services (nixpkgs)    |
+  |   * pangolin-newt        (userspace WireGuard site connector)     |
+  |   * filebrowser-quantum  (127.0.0.1:8080, serves ~/Documents/dev) |
   |                                                                   |
   |  [AI Control Plane] Host User Session                             |
   |   * sshd (key-only) -> ai-session / tmux (~/.config/tmux/tmux.conf)|
@@ -38,7 +37,8 @@ This guide shows how `buildbox` turns a Fedora Atomic workstation into a **phone
 ```
 
 Why this split works well on a phone:
-- **Zero exposed ports:** `newt.container` dials out to your Pangolin server. Your home router needs zero port forwards, and `filebrowser` only binds `127.0.0.1:8080` locally plus the isolated `10.89.42.0/24` Podman bridge.
+- **Zero exposed ports:** `pangolin-newt` dials out to your Pangolin server. Your home router needs zero port forwards, and FileBrowser only binds `127.0.0.1:8080`.
+- **Same everywhere:** the identical Home Manager modules run these as LaunchAgents on the Mac, pinned by `flake.lock`.
 - **Survives phone sleep & network switches:** AI coding agents (Claude Code, Gemini CLI, Codex, OpenCode) and long builds run inside `tmux` or `systemd-run --user` with `loginctl enable-linger`. Locking your phone or switching Wi-Fi/5G never kills the task.
 - **Rich output viewing without SSH scrolling pain:** Markdown reports, diffs, plots, screenshots, JSON logs, and build artifacts written under `~/Documents/dev` appear immediately in **FileBrowser Quantum** (Web UI + `/dav/dev/` WebDAV).
 
@@ -46,23 +46,22 @@ Why this split works well on a phone:
 
 ## 1. Workstation Setup
 
-Run the user-desktop setup script (no `sudo` required):
+Both services come with the `workstation` profile (no `sudo` required):
 
 ```bash
-bash host/apply_host_tuning.sh --user-desktop
+nix run .#home-manager -- switch --flake .#bmw@fedora-kinoite
 ```
 
-This symlinks and configures:
-- **Quadlets** in `~/.config/containers/systemd/` (`pangolin.network`, `filebrowser.container`, `newt.container`)
-- **FileBrowser Quantum** config at `~/.config/filebrowser/config.yaml` (serves `~/Documents/dev` read-write as source `dev` with WebDAV enabled and `.git`/`node_modules`/`target`/`.venv` hidden)
-- **Phone-friendly `tmux` config** at `~/.config/tmux/tmux.conf` (touch/mouse scrolling, 50k line scrollback, OSC-52 clipboard passthrough, `aggressive-resize`, compact status bar)
-- **`ai-session` helper** at `~/.local/bin/ai-session`
+This installs and starts:
+- **`filebrowser-quantum.service`** with a generated `~/.config/filebrowser/config.yaml` (serves `~/Documents/dev` read-write as source `dev` with WebDAV; `.git`, `node_modules`, `.venv`, `.env*`, keys and other secrets hidden)
+- **`pangolin-newt.service`** (waits until `~/.config/pangolin/newt.env` exists)
+- **Phone-friendly `tmux` config** (touch/mouse scrolling, 50k line scrollback, OSC-52 clipboard passthrough, `aggressive-resize`, compact status bar)
+- **`ai-session`** on your `PATH`
 
-Next, enable user linger and container auto-updates so services stay alive after logout/reboot:
+Enable linger so the services stay alive after logout/reboot:
 
 ```bash
 loginctl enable-linger "$USER"
-systemctl --user enable --now podman-auto-update.timer
 ```
 
 ---
@@ -71,13 +70,13 @@ systemctl --user enable --now podman-auto-update.timer
 
 1. **Configure Newt credentials** (never commit real secrets to Git):
    ```bash
-   install -m 600 host/containers/pangolin/newt.env.example ~/.config/pangolin/newt.env
+   install -m 600 docs/newt.env.example ~/.config/pangolin/newt.env
    $EDITOR ~/.config/pangolin/newt.env
-   systemctl --user start newt.service
+   systemctl --user restart pangolin-newt.service
    ```
 2. **Create two Private Resources** in your Pangolin dashboard for this site:
-   - **Output Plane (Private HTTP Resource):** target `http://filebrowser:8080` (for example `files.internal`).
-   - **AI Control Plane (Private Host/TCP Resource):** target your workstation's SSH port `22` (key-only authentication recommended; disable password auth in `/etc/ssh/sshd_config.d/`).
+   - **Output Plane (Private HTTP Resource):** target `http://127.0.0.1:8080` (for example `files.internal`).
+   - **AI Control Plane (Private Host/TCP Resource):** target `127.0.0.1` port `22` (key-only authentication recommended; disable password auth in `/etc/ssh/sshd_config.d/`).
 3. **Install the Pangolin mobile app** on your phone, sign in, and enable **Override DNS / Enable Aliases** so private hostnames resolve while connected.
 
 ---
@@ -114,7 +113,7 @@ ai-session logs nightly-eval
 
 ### Web UI (Zero Extra Apps)
 Open your FileBrowser Private HTTP URL (e.g. `https://files.internal`) in your phone browser:
-- **First-time setup:** Fetch the bootstrap admin password from `journalctl --user -u filebrowser.service`, sign in at `http://127.0.0.1:8080` (or your private URL), change the admin password, and generate an API token under **Settings → API Tokens**.
+- **First-time setup:** Fetch the bootstrap admin password from `journalctl --user -u filebrowser-quantum.service`, sign in at `http://127.0.0.1:8080` (or your private URL), change the admin password, and generate an API token under **Settings → API Tokens**.
 - Browse `~/Documents/dev` in dark mode with `.git`, `node_modules`, `target`, and `.venv` filtered out.
 - Preview Markdown reports, code diffs, JSON files, PNG/SVG charts, and logs directly on mobile.
 
@@ -129,6 +128,6 @@ Point any WebDAV-capable mobile app (Obsidian, Markor, iA Writer, Working Copy, 
 ## 5. Security Checklist
 
 - **No open firewall/router ports:** Both FileBrowser and SSH are reachable only through your authenticated Pangolin Private Resources.
-- **Rootless & unprivileged containers:** `filebrowser.container` and `newt.container` run with `NoNewPrivileges=true` and `UserNS=keep-id`, without SELinux `:z` relabeling on `~/Documents/dev`.
+- **Unprivileged user services:** `filebrowser-quantum` and `pangolin-newt` run as your user with `NoNewPrivileges=true`, from nixpkgs binaries pinned by `flake.lock` (no `:latest` images, no registry auto-updates). Newt credentials are read at runtime from `~/.config/pangolin/newt.env` and never enter `/nix/store`.
 - **Key-only SSH + API tokens for WebDAV:** Keep SSH password authentication disabled and use dedicated FileBrowser API tokens rather than your main password in mobile WebDAV apps.
 - **No secrets in Git:** `~/.config/pangolin/newt.env` and `~/.config/filebrowser/config.yaml` live outside the repo; `scripts/check_secrets.sh` blocks accidental commits.

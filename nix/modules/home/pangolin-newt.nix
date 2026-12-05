@@ -1,4 +1,9 @@
-{ config, lib, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 
 let
   cfg = config.buildbox.services.pangolinNewt;
@@ -80,6 +85,7 @@ in
         ExecStart = "${serviceRunner}/bin/pangolin-newt-service";
         Restart = "always";
         RestartSec = 5;
+        NoNewPrivileges = true;
       };
       Install = {
         WantedBy = [ "default.target" ];

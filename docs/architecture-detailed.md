@@ -46,28 +46,29 @@ Before Compose boots, [`.devcontainer/init-host.sh`](../.devcontainer/init-host.
 
 To keep `docker` and `docker compose` workflows working unmodified without a root daemon:
 - Enable the user socket: `systemctl --user enable --now podman.socket` (`/run/user/$UID/podman/podman.sock`).
-- `flake.nix` and `host/bashrc.d/99-buildbox-env.sh` export `DOCKER_HOST="unix:///run/user/$(id -u)/podman/podman.sock"` when the socket is active.
+- The devShell and the Home Manager drop-in `~/.bashrc.d/99-buildbox-env.sh` export `DOCKER_HOST="unix:///run/user/$(id -u)/podman/podman.sock"` when the socket is active.
 - Using Nix-provided `docker-client`, `docker-compose`, and `docker-buildx` also avoids Fedora's `/usr/bin/docker-compose` `docker-compose-switch` recursion edge case.
 
 ---
 
-## 5. Never Edit `/etc` In-Place — Use Modular Drop-Ins Checked Into Git
+## 5. Never Edit `/etc` In-Place — Declare It in Nix
 
-Instead of hand-editing `/etc/sysctl.conf` or `/etc/systemd/zram-generator.conf`, modular drop-ins live in [`../host/etc/`](../host/etc/):
-- `sysctl.d/99-buildbox.conf` (`inotify` watches at 1M, `vm.swappiness=100` for `zstd` zram, `kernel.sched_autogroup_enabled=1` for responsive interactive desktop/browser scheduling)
+Instead of hand-editing `/etc/sysctl.conf` or `/etc/systemd/zram-generator.conf`, the host's drop-ins are options of [`../nix/modules/host`](../nix/modules/host/default.nix), rendered to one store path:
+- `sysctl.d/99-buildbox.conf` (`inotify` watches at 1M, `vm.swappiness=100` for `zstd` zram, `kernel.sched_autogroup_enabled` per workload)
 - `systemd/zram-generator.conf.d/99-buildbox-zram.conf` (`min(ram / 2, 16384)` `zstd` swap)
-- `systemd/journald.conf.d/99-buildbox-journal.conf` & `systemd/coredump.conf.d/99-buildbox-coredump.conf` (`250M` / `256M` caps on compact Btrfs roots)
-- `udev/rules.d/99-amd-pstate-epp.rules` (`amd-pstate-epp` `balance_performance` for cool idle + full single-core boost)
-- `ostree/prepare-root.conf` & `systemd/system/nix-mkdir.service` (Fedora Atomic `/nix` support)
-- `flatpak/com.google.Chrome/chrome-flags.conf` (Wayland Ozone, GPU rasterization, NVIDIA VA-API video decode)
-- `bashrc.d/99-buildbox-env.sh` (symlinked into `~/.bashrc.d/`)
+- `systemd/journald.conf.d/…` & `systemd/coredump.conf.d/…` (`250M` / `256M` caps on compact Btrfs roots)
+- `udev/rules.d/99-amd-pstate-epp.rules` (`balance_performance` desktop / `performance` build)
+- `tmpfiles.d/buildbox.conf` (`/run/buildbox-ci-lock`), `nix/nix.custom.conf` (trusted users, automatic GC)
+- `systemd/system/buildbox-nvidia-cdi.service` (fresh `/etc/cdi/nvidia.yaml` every boot)
+
+Only the two bootstrap files Nix itself depends on stay as plain files in [`../host/etc/`](../host/etc/): `ostree/prepare-root.conf` and `systemd/system/nix-mkdir.service`. Per-user settings (shell env, Chrome Flatpak flags, tmux) are Home Manager options. Btrfs `compress=zstd:1` is already Fedora's default mount option.
 
 ---
 
 ## 6. Dual-Ledger `/etc` Auditing: `etckeeper` (`/etc/.git`) + Private `ostree admin config-diff`
 
-[`../host/apply_host_tuning.sh`](../host/apply_host_tuning.sh) bridges this repository and live `/etc` using `--status`, `--user-desktop`, `--apply`, and `--rollback`:
-1. **Pre-snapshot**: Initializes `/etc/.git` (or uses host `etckeeper`) with a `.gitignore` excluding secrets (`shadow*`, `ssh_host_*_key`, `pki/*/private/*`) and commits a pre-tuning snapshot.
-2. **Apply**: Installs the modular drop-ins into `/etc`, reloads `sysctl`/`udev`/`zram0`/`journald`, switches `tuned-adm` to `desktop` (or `throughput-performance` under `BUILDBOX_WORKLOAD=build`), enables Btrfs `compress=zstd:1` and NVIDIA persistence mode, generates `/etc/cdi/nvidia.yaml` via `nixpkgs#nvidia-container-toolkit`, and applies user `~/.bashrc.d` + Flatpak Chrome GPU flags.
-3. **Post-snapshot + Private Ostree diff**: Commits the post-tuning state to `/etc/.git` and writes `ostree admin config-diff` strictly to `$BUILDBOX_PRIVATE_DIR` (`../buildbox-private/hosts/<host>/ostree-etc-diff.txt` or gitignored `.local/state/ostree-etc-diff.txt`) so personal Wi-Fi SSIDs, machine IDs, and key filenames never touch the public repository.
-4. **One-command rollback**: `sudo bash host/apply_host_tuning.sh --rollback` deletes the drop-ins, restores the `balanced` CPU profile, and records a rollback commit in `/etc/.git`.
+`buildbox-host-switch` (`nix build .#host-switch`) bridges the flake and live `/etc`:
+1. **Pre-snapshot**: Initializes `/etc/.git` (or uses host `etckeeper`) with a `.gitignore` excluding secrets (`shadow*`, `ssh_host_*_key`, `pki/*/private/*`) and commits a pre-switch snapshot.
+2. **Apply**: Copies changed files (then `restorecon`), deletes files that left the config using a manifest in `/var/lib/buildbox`, backs up any file it takes over as `*.buildbox-backup`, reloads only what changed, sets the TuneD profile and EPP for the workload, enables linger for CI users, and enables NVIDIA persistence + CDI generation.
+3. **Post-snapshot + Private Ostree diff**: Commits to `/etc/.git` and writes `ostree admin config-diff` strictly to `$BUILDBOX_PRIVATE_DIR` (`../buildbox-private/hosts/<host>/ostree-etc-diff.txt` or gitignored `.local/state/ostree-etc-diff.txt`) so Wi-Fi SSIDs, machine IDs, and key filenames never touch the public repository.
+4. **One-command rollback**: `sudo ./result/bin/buildbox-host-switch --rollback` removes every managed file, restores backups, resets TuneD to `balanced`, and records a rollback commit. `--dry-run` previews any switch as a diff.

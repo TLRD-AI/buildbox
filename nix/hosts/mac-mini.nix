@@ -1,21 +1,13 @@
+# Interactive bits of the Mac mini that are personal taste, not CI policy.
 { lib, pkgs, ... }:
 {
-  # Determinate Nix owns /etc/nix/nix.conf and determinate-nixd on macOS.
-  # Keep nix.enable = false so nix-darwin does not conflict with Determinate Nix.
-  nix.enable = false;
-
-  nixpkgs.hostPlatform = "aarch64-darwin";
-  nixpkgs.config.allowUnfreePredicate = pkg: builtins.elem (lib.getName pkg) [
-    "google-chrome"
-  ];
+  nixpkgs.config.allowUnfreePredicate =
+    pkg:
+    builtins.elem (lib.getName pkg) [
+      "google-chrome"
+    ];
 
   system.stateVersion = 5;
-  system.primaryUser = "bmw";
-
-  users.users.bmw = {
-    name = "bmw";
-    home = "/Users/bmw";
-  };
 
   security.pam.services.sudo_local.touchIdAuth = true;
 
@@ -42,8 +34,6 @@
       AppleShowAllExtensions = true;
       ShowPathbar = true;
     };
-    dock = {
-      autohide = true;
-    };
+    dock.autohide = true;
   };
 }

@@ -1,0 +1,28 @@
+# Copy into <app-repo>/.github/workflows/ to build on the Buildbox Fedora runner.
+# Same rule as the Mac: never trigger self-hosted jobs on pull_request(_target).
+name: Linux self-hosted CI
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: linux-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: [self-hosted, Linux, X64, fedora]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          clean: true
+          persist-credentials: false
+      - name: Test inside the app's own flake devShell
+        env:
+          CI: "true"
+        run: ci-build-lock nix develop -c ./scripts/test.sh

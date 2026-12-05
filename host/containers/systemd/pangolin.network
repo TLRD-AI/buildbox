@@ -1,6 +1,0 @@
-[Unit]
-Description=Isolated Podman bridge network for Pangolin Newt and local services
-
-[Network]
-Subnet=10.89.42.0/24
-Gateway=10.89.42.1

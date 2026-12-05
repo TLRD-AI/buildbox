@@ -58,8 +58,10 @@ Anthropic's Linux desktop app is a **beta that officially supports only Debian/U
 | [`nix/pkgs/claude-desktop/source.json`](../../nix/pkgs/claude-desktop/source.json) | Version + per-arch `Filename`/`SHA256` copied from Anthropic's `Packages` index |
 | [`nix/lib/host-nvidia-gl.nix`](../../nix/lib/host-nvidia-gl.nix) | Shared NVIDIA vendor-lib isolation (also used by `buildboxChromium`) |
 | [`scripts/update-claude-desktop.sh`](../../scripts/update-claude-desktop.sh) | Bump / `--check` against the apt index |
-| [`host/etc/modules-load.d/99-buildbox-vhost-vsock.conf`](../../host/etc/modules-load.d/99-buildbox-vhost-vsock.conf) | Cowork `vhost_vsock` at boot |
-| `flake.nix` | `packages.{x86_64,aarch64}-linux.claude-desktop`; unfree allowed **by name only** (`allowUnfreePredicate`) |
+| [`nix/modules/home/workstation.nix`](../../nix/modules/home/workstation.nix) | `buildbox.workstation.claudeDesktop`: installs the app, shadows its `.desktop` entry, registers `claude://` and the MIME types |
+| [`nix/modules/host`](../../nix/modules/host/default.nix) | `kernelModules` (`vhost_vsock` at boot) and `kvmUsers` for Cowork |
+| [`nix/inventory.nix`](../../nix/inventory.nix) | `claudeDesktop = true`, `kernelModules = [ "vhost_vsock" ]`, `kvmUsers = [ "bmw" ]` on the Fedora host |
+| `flake.nix` | `packages.{x86_64,aarch64}-linux.claude-desktop` (overlay); unfree allowed **by name only** (`allowUnfreePredicate`) |
 
 ---
 
@@ -78,16 +80,18 @@ Implementation notes:
 
 ## 4. Phase 2 — Install & Desktop Integration (✅ done)
 
+Declarative since the move to Home Manager: `claudeDesktop = true` in [`nix/inventory.nix`](../../nix/inventory.nix), then
+
 ```bash
-nix profile add .#claude-desktop
-bash host/apply_host_tuning.sh --user-desktop   # registers claude:// + .mcpb/.dxt/.skill MIME
+nix profile remove claude-desktop 2>/dev/null || true   # only if it was installed imperatively before
+nix run .#home-manager -- switch --flake .#bmw@fedora-kinoite
 ```
 
-`--user-desktop` runs `xdg-mime default com.anthropic.Claude.desktop x-scheme-handler/claude` (required: browser sign-in returns via `claude://`) and installs the MIME XML into `~/.local/share/mime`.
+Activation runs `xdg-mime default com.anthropic.Claude.desktop x-scheme-handler/claude` (required: browser sign-in returns via `claude://`) and installs the MIME XML into `~/.local/share/mime`. `mimeapps.list` stays user-owned; only that key is set.
 
-It also writes `~/.local/share/applications/com.anthropic.Claude.desktop`, a copy of the packaged entry with `Exec=~/.nix-profile/bin/claude-desktop`. **Why:** with a Flatpak browser, the `claude://login/google-auth?...` callback is launched by `xdg-desktop-portal`, a long-running GLib process. GLib inotify-watches `~/.nix-profile/share/applications` *through the symlink*, so it never sees entries added by a later profile generation. KDE's chooser (fresh sycoca) offers "Claude", the portal can't resolve the desktop ID, and sign-in silently does nothing. A real directory avoids that, and the `~/.nix-profile/bin` path survives upgrades. After a first install, either log out and back in or run `systemctl --user restart xdg-desktop-portal.service`.
+It also links `~/.local/share/applications/com.anthropic.Claude.desktop`, a copy of the packaged entry with `Exec=~/.nix-profile/bin/claude-desktop`. **Why:** with a Flatpak browser, the `claude://login/google-auth?...` callback is launched by `xdg-desktop-portal`, a long-running GLib process. GLib inotify-watches `~/.nix-profile/share/applications` *through the symlink*, so it never sees entries added by a later profile generation. KDE's chooser (fresh sycoca) offers "Claude", the portal can't resolve the desktop ID, and sign-in silently does nothing. A real directory avoids that, and the `~/.nix-profile/bin` path survives upgrades. After a first install, either log out and back in or run `systemctl --user restart xdg-desktop-portal.service`.
 
-The portal also **remembers per Flatpak app** which handler it last launched for a scheme (`flatpak permissions desktop-used-apps`), and that choice overrides `mimeapps.list`. If a sign-in attempt was routed while the portal couldn't see Claude Desktop, Chrome may get pinned to `claude-code-url-handler` (the Claude Code CLI's `claude-cli://` handler). The journal then shows `Deep link error: Invalid deep link: expected claude-cli:// scheme, got "claude://login/google-auth…"`. `--user-desktop` repoints such rows. By hand:
+The portal also **remembers per Flatpak app** which handler it last launched for a scheme (`flatpak permissions desktop-used-apps`), and that choice overrides `mimeapps.list`. If a sign-in attempt was routed while the portal couldn't see Claude Desktop, Chrome may get pinned to `claude-code-url-handler` (the Claude Code CLI's `claude-cli://` handler). The journal then shows `Deep link error: Invalid deep link: expected claude-cli:// scheme, got "claude://login/google-auth…"`. Activation repoints such rows. By hand:
 
 ```bash
 flatpak permission-set desktop-used-apps x-scheme-handler/claude com.google.Chrome com.anthropic.Claude 3 3
@@ -114,12 +118,12 @@ Note: after startup the app re-execs itself (its `hide-gpu-drivers` crash-fallba
 
 ## 6. Phase 4 — Cowork Prerequisites (⏳ requires sudo + re-login)
 
-On Fedora Atomic the `kvm` group lives only in `/usr/lib/group` (nss-altfiles), so `usermod -aG kvm` fails until it is materialized in `/etc/group`. `--apply` does this, installs the `vhost_vsock` modules-load drop-in, and commits `/etc` via etckeeper:
+On Fedora Atomic the `kvm` group lives only in `/usr/lib/group` (nss-altfiles), so `usermod -aG kvm` fails until it is materialized in `/etc/group`. `buildbox-host-switch` does this for every user in `kvmUsers`, installs `/etc/modules-load.d/99-buildbox.conf` from `kernelModules`, loads the module right away, and commits `/etc`:
 
 ```bash
-sudo bash host/apply_host_tuning.sh --apply
+nix build .#host-switch && sudo ./result/bin/buildbox-host-switch
 # log out and back in, then:
-bash host/apply_host_tuning.sh --status   # section [12]
+bash host/apply_host_tuning.sh   # section [13]
 ```
 
 Then open Cowork in the app. Its VM files take ~12 GB under the app's data directory. If it reports `Cowork requires QEMU`, the hard-coded probe paths in §2 did not resolve; check `ls /proc/$(pgrep -x claude-desktop | head -1)/root/usr/bin/qemu-system-x86_64`.
@@ -130,18 +134,14 @@ The Linux app does not self-update; Debian users get updates through `apt`. Here
 
 ```bash
 bash scripts/update-claude-desktop.sh           # rewrites source.json from the apt index
-nix build .#claude-desktop && nix profile upgrade claude-desktop
+nix run .#home-manager -- switch --flake .#bmw@fedora-kinoite
 ```
 
 `scripts/verify.sh` runs `--check` (non-quick mode) and reports when a newer build is published. A scheduled CI job opening a bump PR is a possible follow-up.
 
 ## 8. Rollback & Fallback
 
-```bash
-nix profile remove claude-desktop
-rm -f ~/.local/share/mime/packages/com.anthropic.Claude.xml && update-mime-database ~/.local/share/mime
-sudo bash host/apply_host_tuning.sh --rollback   # removes the vhost_vsock drop-in
-```
+Set `claudeDesktop = false` (and drop `vhost_vsock` / `kvmUsers` if Cowork is no longer wanted) in `nix/inventory.nix`, then switch Home Manager and the host layer. Home Manager removes the package, the shadowed `.desktop` entry and the MIME XML; `host-switch` removes the modules-load drop-in (kvm membership is left as is).
 
 App data stays in `~/.config/Claude`. The `kvm` group membership is left in place (harmless; remove with `sudo gpasswd -d $USER kvm`).
 
