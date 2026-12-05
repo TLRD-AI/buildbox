@@ -68,7 +68,8 @@ Then as `ci` (use `machinectl` so the user has a real systemd session):
 
 ```bash
 sudo machinectl shell ci@
-nix run home-manager/release-26.11 -- switch --flake /path/to/buildbox#ci@fedora-kinoite
+cd /path/to/buildbox
+nix run .#home-manager -- switch --flake .#ci@fedora-kinoite
 systemctl --user status 'github-runner-*'
 ```
 

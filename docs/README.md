@@ -1,21 +1,32 @@
 # Buildbox Documentation Index
 
-Comprehensive architecture writeups, public/private secret separation guides, and the seven phased implementation plans for this buildbox stack.
+Buildbox is a public template for reproducible, self-hosted CI/CD and development machines: a Fedora Atomic workstation and an Apple Silicon Mac mini, both configured entirely from one Nix flake. If you are new, read the [top-level README](../README.md) first for what it is for and what you can do with it, then come back here.
+
+The docs fall into three groups:
+
+- **Concepts** explain how the pieces fit and why they were chosen.
+- **Runbooks** are the current, step-by-step instructions.
+- **Design plans** record how each part was designed and built. They keep the reasoning, but some of their manual steps have since been replaced by the declarative layout; where a plan and a runbook disagree, follow the runbook.
 
 ---
 
-## Architecture & Security Guides
+## Concepts
 
-- [`architecture-overview.md`](architecture-overview.md) — Concise 6-layer overview of immutable Fedora Atomic, Determinate Nix, Devcontainer, `Toolbx`, rootless Podman, and `/etc/.git` auditing.
-- [`architecture-detailed.md`](architecture-detailed.md) — Deep technical breakdown of `composefs` transient root, `LD_LIBRARY_PATH` library isolation, Podman `docker-compose-switch` avoidance, Btrfs CoW workspaces, and dual-ledger `/etc` rollback.
-- [`private-overlay-guide.md`](private-overlay-guide.md) — How to pair this public exemplar (`TLRD-AI/buildbox`) with a separate private host-state repo (`buildbox-private`) without sharing Git history or leaking secrets.
-- [`ci-runners.md`](ci-runners.md) — Self-hosted GitHub Actions runners on Fedora and macOS for a non-admin `ci` user, declared in `nix/inventory.nix`.
-- [`migration-declarative.md`](migration-declarative.md) — One-time steps to move a machine from the old imperative scripts and Quadlets to the declarative layout.
-- [`mobile-ai-workflow.md`](mobile-ai-workflow.md) — End-to-end guide for managing AI tasks (`ai-session` / `tmux` / `systemd-run --user`) and viewing outputs (FileBrowser Quantum + WebDAV) from your phone over a Pangolin Newt tunnel.
+- [`architecture-overview.md`](architecture-overview.md): A short tour of the layers: immutable Fedora Atomic, Determinate Nix and the flake, the devcontainer, rootless Podman, the declarative `/etc` layer, and `/etc/.git` auditing.
+- [`architecture-detailed.md`](architecture-detailed.md): The technical details behind those layers: the `composefs` transient root, `LD_LIBRARY_PATH` library isolation, avoiding Podman's `docker-compose` shim, Btrfs copy-on-write workspaces, and dual-ledger `/etc` rollback.
+
+## Runbooks
+
+- [`ci-runners.md`](ci-runners.md): Set up self-hosted GitHub Actions runners on Fedora and macOS for a non-admin `ci` user, declared in `nix/inventory.nix`.
+- [`mobile-ai-workflow.md`](mobile-ai-workflow.md): Run AI agent sessions (`ai-session`, `tmux`, `systemd-run --user`) on the workstation and view their outputs (FileBrowser Quantum and WebDAV) from your phone over a Pangolin Newt tunnel.
+- [`private-overlay-guide.md`](private-overlay-guide.md): Pair this public repository with a separate private host-state repository (`buildbox-private`) without sharing Git history or leaking secrets.
+- [`migration-declarative.md`](migration-declarative.md): One-time steps to move a machine from the old imperative scripts and Quadlets to the declarative layout.
 
 ---
 
-## Phased Implementation Plans
+## Design Plans
+
+The plans are numbered in the order the work was done. Plans 5 and 7 are now implemented declaratively; their runbook is [`ci-runners.md`](ci-runners.md).
 
 | Plan | Document | Scope |
 | :--- | :--- | :--- |
