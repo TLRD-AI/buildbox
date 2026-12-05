@@ -13,38 +13,29 @@ concurrency:
 permissions:
   contents: read
 
+# Third-party actions are pinned to commit SHAs (tag in the trailing comment);
+# Dependabot (.github/dependabot.yml) proposes bumps as reviewed PRs.
 jobs:
   hygiene:
-    name: Secrets, Shell & Compose Lint
+    name: Secrets & Compose lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Run secret and host-artifact guardrail scan
         run: bash scripts/check_secrets.sh --all
 
-      - name: Install shellcheck
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck
-
-      - name: Verify shell syntax and shellcheck
-        run: |
-          files=(
-            .devcontainer/init-host.sh
-            .devcontainer/post-create.sh
-            host/apply_host_tuning.sh
-            host/bashrc.d/99-buildbox-env.sh
-            scripts/check_secrets.sh
-            scripts/verify.sh
-            scripts/git-hooks/pre-commit
-          )
-          for f in "${files[@]}"; do bash -n "$f"; done
-          shellcheck -S warning "${files[@]}"
-
       - name: Validate Devcontainer Docker Compose configuration
         run: docker compose -f .devcontainer/docker-compose.devcontainer.yml config -q
 
-  nix-devshell:
-    name: Nix Flake & devShell (${{ matrix.os }})
+  flake:
+    # Builds every check for the runner's system: devShells, CI tools, the
+    # shellcheck pass, the runner module, and the real machine configs
+    # (Fedora Home Manager + /etc layer on Linux, the full nix-darwin system
+    # with both users' Home Manager on macOS).
+    name: nix flake check (${{ matrix.os }})
     needs: hygiene
     runs-on: ${{ matrix.os }}
     strategy:
@@ -52,16 +43,45 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: DeterminateSystems/nix-installer-action@main
+      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
 
-      - uses: DeterminateSystems/magic-nix-cache-action@main
+      - uses: DeterminateSystems/magic-nix-cache-action@84c0677f58dcedf3b91f8223ce36a9ea5b3c84b7 # v15
 
-      - name: Evaluate flake outputs
-        run: nix flake show --no-write-lock-file
+      - name: Build all flake checks for this system
+        run: nix flake check -L --show-trace
 
-      - name: Verify Nix devShell toolchain and runtime checks
+      - name: Verify the devShell toolchain and runtime checks
         env:
           BUILDBOX_CHROME_SOFTWARE_GL: "1"
         run: nix develop -c bash scripts/verify.sh
+
+  flutter-ios-smoke:
+    # Does nixpkgs' read-only Flutter SDK build an iOS app with the runner's
+    # Xcode? Informational until it has been green for a while, then drop
+    # continue-on-error so a regression blocks the lock bump that caused it.
+    name: Flutter iOS build smoke test (nixpkgs Flutter + host Xcode)
+    needs: hygiene
+    runs-on: macos-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+
+      - uses: DeterminateSystems/magic-nix-cache-action@84c0677f58dcedf3b91f8223ce36a9ea5b3c84b7 # v15
+
+      - name: flutter create + build ios --simulator
+        run: |
+          nix develop .#apple -c bash -euo pipefail -c '
+            app="$RUNNER_TEMP/smoke_app"
+            flutter --version
+            flutter create --platforms=ios --project-name smoke_app "$app"
+            cd "$app"
+            ci-xcode-exec flutter build ios --simulator --debug --no-codesign
+          '

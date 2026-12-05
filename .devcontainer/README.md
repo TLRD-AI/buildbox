@@ -11,10 +11,14 @@ Instead of maintaining a separate `apt` / `curl` toolchain manifest inside `Dock
 | File | Runs Where | Responsibility |
 | :--- | :--- | :--- |
 | [`devcontainer.json`](devcontainer.json) | Host IDE / `@devcontainers/cli` | Orchestrates Compose (`db`, `redis`, `dev`), forwards ports, sets `BASH_ENV` for non-interactive shells, and triggers `init-host.sh` + `post-create.sh` |
-| [`Dockerfile.dev`](Dockerfile.dev) | Image build (`dev`) | Debian 12 Slim + UID/GID `1000` `appuser` + single-user Nix (`sandbox = false`, `filter-syscalls = false`) + `direnv`/`nix-direnv` + `.buildbox-bash-env` |
+| [`Dockerfile.dev`](Dockerfile.dev) | Image build (`dev`) | Debian 12 Slim + UID/GID `1000` `appuser` + pinned, checksum-verified single-user Nix (`NIX_VERSION`, `sandbox = false`, `filter-syscalls = false`) + `.buildbox-bash-env` |
 | [`docker-compose.devcontainer.yml`](docker-compose.devcontainer.yml) | Compose stack | Defines `db` (`postgres:16-alpine`, `shm_size: 2gb`), `redis` (`redis:7-alpine`), and `dev` (`shm_size: 2gb`, named volumes isolating `/nix` and caches) |
 | [`init-host.sh`](init-host.sh) | Host (`initializeCommand`) | Bootstraps `.env` from `.env.example` if absent; auto-detects rootless Podman (`keep-id`, SELinux `label:disable`, `oom_score_adj` parity, NVIDIA CDI) vs Docker Desktop/Codespaces into gitignored `docker-compose.local.yml` |
-| [`post-create.sh`](post-create.sh) | Container (`postCreateCommand`) | Fixes named-volume permissions, enables `scripts/git-hooks` secret guardrails, materializes `/nix/var/nix/profiles/buildbox-dev-env.sh`, and allows `.envrc` |
+| [`post-create.sh`](post-create.sh) | Container (`postCreateCommand`) | Installs `direnv`/`nix-direnv` from `flake.lock` (`.#devcontainer-tools`), fixes named-volume permissions, enables `scripts/git-hooks` secret guardrails, materializes `/nix/var/nix/profiles/buildbox-dev-env.sh`, and allows `.envrc` |
+
+> **Not a CI sandbox.** `sandbox = false`, `filter-syscalls = false` and passwordless `sudo` are deliberate for a personal dev container (nested user namespaces and seccomp do not work in unprivileged containers). Never use this image to build untrusted code, e.g. fork pull requests; that is what the GitHub-hosted runners in `.github/workflows/ci.yml` are for.
+>
+> **Upstream Nix, pinned.** Determinate Nix's container mode (`--init none`) is root-only, while this container runs as `appuser`, so the image installs the upstream Nix release (`NIX_VERSION`) that the hosts' Determinate Nix is based on. Bump `NIX_VERSION` and `NIX_INSTALL_SHA256` in `Dockerfile.dev`, the `NIX_VERSION` build arg and the `buildbox-nix-store-<version>` volume name together; `scripts/verify.sh` fails if they disagree.
 
 ---
 

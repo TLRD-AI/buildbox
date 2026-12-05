@@ -105,5 +105,6 @@ sudo rpm-ostree initramfs-etc --untrack=/etc/ostree/prepare-root.conf --reboot
 | Risk | Mitigation |
 | :--- | :--- |
 | A future Fedora major-version rebase breaks the `/nix` mount unit or SELinux labels | Re-run `/nix/nix-installer repair` |
-| `/var` runs out of space as `/nix/store` grows | Run `nix store gc` periodically; enable `auto-optimise-store = true` in `/etc/nix/nix.custom.conf` |
+| `/var` runs out of space as `/nix/store` grows | `buildbox-host-switch` writes `min-free` / `max-free` into `/etc/nix/nix.custom.conf`, so the daemon garbage-collects automatically (`buildbox.host.nix` options) |
 | Non-login agent shells do not source `nix-daemon.sh` | Use `direnv` + `nix-direnv` (Plan 2) or invoke commands with `nix develop -c ...` |
+| `root.transient = true` loosens Atomic's read-only `/` | Accepted trade-off for `/nix` on composefs. Recheck on every Fedora major whether the installer's `ostree` planner handles composefs natively, and drop the workaround when it does. `buildbox-host-switch --rollback` does not touch these bootstrap files; use the rollback above |

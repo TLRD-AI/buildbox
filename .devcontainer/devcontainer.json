@@ -33,7 +33,6 @@
     }
   },
   "containerEnv": {
-    "PYTHON_JIT": "1",
     "PUPPETEER_SKIP_DOWNLOAD": "1",
     "PUB_CACHE": "/home/appuser/.cache/pub-cache",
     "BASH_ENV": "/home/appuser/.buildbox-bash-env"

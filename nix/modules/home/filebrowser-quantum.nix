@@ -1,4 +1,9 @@
-{ config, lib, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 
 let
   cfg = config.buildbox.services.filebrowserQuantum;
@@ -18,6 +23,30 @@ let
     ".direnv"
     ".toolchains"
     ".dart_tool"
+    ".secrets"
+    ".ssh"
+    ".gnupg"
+  ];
+
+  defaultHiddenFiles = [
+    ".env"
+    ".netrc"
+    ".npmrc"
+    ".pypirc"
+    "id_rsa"
+    "id_ed25519"
+    "id_ecdsa"
+  ];
+
+  defaultHiddenSuffixes = [
+    ".pem"
+    ".key"
+    ".p12"
+    ".pfx"
+    ".p8"
+    ".priv"
+    ".mobileprovision"
+    ".keychain-db"
   ];
 
   defaultSources = [
@@ -34,17 +63,44 @@ let
           create = true;
           delete = true;
         };
-        rules = map (folderName: {
-          inherit folderName;
-          viewable = false;
-        }) defaultHiddenFolders;
+        rules =
+          map (folderName: {
+            inherit folderName;
+            viewable = false;
+          }) defaultHiddenFolders
+          # Secrets that commonly sit inside project checkouts never show up in
+          # the phone UI, search index or WebDAV listings.
+          ++ map (fileName: {
+            inherit fileName;
+            viewable = false;
+          }) defaultHiddenFiles
+          ++ map (fileStartsWith: {
+            inherit fileStartsWith;
+            viewable = false;
+          }) [ ".env." ]
+          ++ map (fileEndsWith: {
+            inherit fileEndsWith;
+            viewable = false;
+          }) defaultHiddenSuffixes;
       };
     }
   ];
 
   baseSettings = {
     http = {
-      inherit (cfg) port listen baseURL disableWebDAV trustProxyHeaders;
+      inherit (cfg)
+        port
+        listen
+        baseURL
+        disableWebDAV
+        trustProxyHeaders
+        ;
+      # Newt runs on the same host and forwards to 127.0.0.1, so only loopback
+      # is trusted for X-Forwarded-* headers.
+      trustedProxies = [
+        "127.0.0.1/32"
+        "::1/128"
+      ];
     };
     server = {
       database = {
@@ -194,6 +250,8 @@ in
         ExecStart = "${serviceRunner}/bin/filebrowser-quantum-service";
         Restart = "always";
         RestartSec = 5;
+        NoNewPrivileges = true;
+        UMask = "0077";
       };
       Install = {
         WantedBy = [ "default.target" ];

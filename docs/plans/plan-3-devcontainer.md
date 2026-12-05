@@ -43,7 +43,7 @@
      max-jobs = auto
      ```
 2. **Non-Interactive Shell Environment (`BASH_ENV`):**
-   - `post-create.sh` runs `nix develop /workspace --profile /nix/var/nix/profiles/buildbox-dev` and exports `PATH`, `LD_LIBRARY_PATH`, `CHROME_BIN`, `PYTHON_JIT`, `PUPPETEER_SKIP_DOWNLOAD`, `PUB_CACHE`, and `DJANGO_TEST_PARALLEL` into `/nix/var/nix/profiles/buildbox-dev-env.sh`.
+   - `post-create.sh` runs `nix develop /workspace --profile /nix/var/nix/profiles/buildbox-dev` and exports `PATH`, `CHROME_BIN`, `PYTHON_JIT`, `PUPPETEER_SKIP_DOWNLOAD`, `PUB_CACHE`, `DJANGO_TEST_PARALLEL` and `UV_PYTHON*` into `/nix/var/nix/profiles/buildbox-dev-env.sh`.
    - `devcontainer.json` sets `BASH_ENV=/home/appuser/.buildbox-bash-env`, so `devcontainer exec bash -c ...` commands immediately see the Nix toolchain without needing an interactive shell.
 3. **Rootless Podman vs. Docker Desktop / Codespaces (`init-host.sh`):**
    - On rootless Podman (Fedora Kinoite), `init-host.sh` generates gitignored `.devcontainer/docker-compose.local.yml` with:
@@ -56,6 +56,7 @@
    - Both `db` and `dev` allocate `shm_size: 2gb` so PostgreSQL parallel workers and headless Chromium never hit Docker's tiny 64 MB default `/dev/shm`.
    - When GPU render nodes (`/dev/nvidia0`, `/dev/dri/renderD*`) are absent inside containers/CI, `flake.nix`'s `buildboxChromium` wrapper automatically switches `--use-angle=gl` to `--use-angle=swiftshader --enable-unsafe-swiftshader`.
 5. **Named Volumes for Performance & ABI Isolation:**
+   - The `/nix` volume's name carries the image's pinned Nix version (`buildbox-nix-store-<NIX_VERSION>`), because a named volume is only seeded from the image on first creation; `verify.sh` checks the Dockerfile, Compose arg and volume name agree.
    - `/nix`, `pub-cache`, and `uv` caches (plus `.venv` / `node_modules` in downstream apps) live in named Linux volumes so macOS APFS/VirtioFS case-insensitivity and `aarch64-darwin` binaries never collide with `aarch64-linux` containers.
 6. **Fresh Clone `.env` Safety:**
    - `init-host.sh` copies `.env.example` -> `.env` when absent, and `docker-compose.devcontainer.yml` marks `env_file` with `required: false` so `docker compose config -q` passes even before `init-host.sh` runs.

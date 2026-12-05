@@ -1,16 +1,27 @@
 # ==============================================================================
 # Buildbox — Exemplar Option A Nix-Backed Devcontainer Image
 # ==============================================================================
-# Base: Debian 12 (Bookworm) Slim + Single-User Nix + direnv / nix-direnv
-# Stays synchronized with ../flake.nix and ../flake.lock across Linux, macOS,
-# rootless Podman, Docker Desktop, and GitHub Actions CI.
+# Base: Debian 12 (Bookworm) Slim + pinned single-user Nix. direnv/nix-direnv and
+# every toolchain come from ../flake.lock (installed by post-create.sh), so the
+# container never resolves the floating `nixpkgs` registry.
+#
+# Why upstream Nix and not Determinate Nix here: Determinate's container mode
+# (`--init none`) is root-only, and this container deliberately runs as an
+# unprivileged `appuser`. NIX_VERSION tracks the upstream release Determinate
+# Nix on the hosts is based on; bump both together with the volume name in
+# docker-compose.devcontainer.yml (verify.sh checks they agree).
+#
+# NOT a CI sandbox: `sandbox = false` and passwordless sudo are fine for a
+# personal dev container but must never be used to build untrusted code.
 # ==============================================================================
 FROM debian:bookworm-slim
+
+ARG NIX_VERSION=2.35.6
+ARG NIX_INSTALL_SHA256=6f7bf206efb54cd4941fb274930dbc74fdfc16fcb06757ef261c8d7d69cfd60e
 
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=en_US.UTF-8 \
     LC_ALL=en_US.UTF-8 \
-    PYTHON_JIT=1 \
     PUPPETEER_SKIP_DOWNLOAD=1
 
 # Minimal base OS packages only: TLS roots, git, curl, locale support, fonts, and sudo
@@ -69,26 +80,27 @@ ENV USER=appuser \
     UV_CACHE_DIR=/home/appuser/.cache/uv \
     NIX_SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
     SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
-    PATH="/home/appuser/.local/bin:/nix/var/nix/profiles/per-user/appuser/profile/bin:/home/appuser/.nix-profile/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+    PATH="/home/appuser/.local/bin:/nix/var/nix/profiles/buildbox-tools/bin:/nix/var/nix/profiles/per-user/appuser/profile/bin:/home/appuser/.nix-profile/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
     BASH_ENV=/home/appuser/.buildbox-bash-env
 
-# Install single-user Nix + direnv/nix-direnv into the base image layer so /nix/store
-# already contains Nix itself even before the named volume is hydrated by post-create.sh
-RUN curl --proto '=https' --tlsv1.2 -sSf -L https://nixos.org/nix/install -o /tmp/install-nix.sh \
+# Install a pinned single-user Nix (installer checksum verified). The installer
+# itself verifies the release tarball hash it downloads.
+ARG NIX_VERSION
+ARG NIX_INSTALL_SHA256
+RUN curl --proto '=https' --tlsv1.2 -sSf -L "https://releases.nixos.org/nix/nix-${NIX_VERSION}/install" -o /tmp/install-nix.sh \
+    && echo "${NIX_INSTALL_SHA256}  /tmp/install-nix.sh" | sha256sum -c - \
     && sh /tmp/install-nix.sh --no-daemon --yes \
     && rm -f /tmp/install-nix.sh \
     && . /home/appuser/.nix-profile/etc/profile.d/nix.sh \
-    && nix profile add nixpkgs#direnv nixpkgs#nix-direnv \
+    && nix --version \
     && nix store gc
 
 # Wire BASH_ENV + interactive bashrc so both `devcontainer exec bash -c ...`
 # (non-interactive) and interactive terminals automatically load the flake environment
 RUN git config --global --add safe.directory /workspace \
     && printf '%s\n' \
-        'if [ -r /home/appuser/.nix-profile/share/nix-direnv/direnvrc ]; then' \
-        '    source /home/appuser/.nix-profile/share/nix-direnv/direnvrc' \
-        'elif [ -r /nix/var/nix/profiles/per-user/appuser/profile/share/nix-direnv/direnvrc ]; then' \
-        '    source /nix/var/nix/profiles/per-user/appuser/profile/share/nix-direnv/direnvrc' \
+        'if [ -r /nix/var/nix/profiles/buildbox-tools/share/nix-direnv/direnvrc ]; then' \
+        '    source /nix/var/nix/profiles/buildbox-tools/share/nix-direnv/direnvrc' \
         'fi' \
         > /home/appuser/.config/direnv/direnvrc \
     && printf '%s\n' \

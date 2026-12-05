@@ -45,8 +45,8 @@ SHELL_FILES=(
     ".devcontainer/init-host.sh"
     ".devcontainer/post-create.sh"
     "host/apply_host_tuning.sh"
-    "host/bashrc.d/99-buildbox-env.sh"
-    "host/bin/ai-session"
+    "nix/pkgs/ai-session.sh"
+    "nix/modules/host/switch.sh"
     "scripts/check_secrets.sh"
     "scripts/verify.sh"
     "scripts/git-hooks/pre-commit"
@@ -93,6 +93,17 @@ fi
 
 echo ""
 echo "[4/5] Devcontainer Compose Configuration Validation..."
+# The /nix named volume is versioned with the image's Nix so a bump never hides
+# behind a stale store; all three places must agree.
+df_nix="$(sed -n 's/^ARG NIX_VERSION=//p' .devcontainer/Dockerfile.dev)"
+compose_file=".devcontainer/docker-compose.devcontainer.yml"
+compose_arg="$(sed -n 's/^ *NIX_VERSION: "\(.*\)"$/\1/p' "${compose_file}")"
+compose_vol="$(sed -n 's/^ *name: buildbox-nix-store-//p' "${compose_file}")"
+if [ -z "${df_nix}" ] || [ "${df_nix}" != "${compose_arg}" ] || [ "${df_nix}" != "${compose_vol}" ]; then
+    echo "  ❌ NIX_VERSION mismatch: Dockerfile=${df_nix} compose arg=${compose_arg} volume=${compose_vol}" >&2
+    exit 1
+fi
+echo "  ✔ Devcontainer Nix ${df_nix} matches its /nix volume name"
 if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
     docker compose -f "${REPO_ROOT}/.devcontainer/docker-compose.devcontainer.yml" config -q
     echo "  ✔ .devcontainer/docker-compose.devcontainer.yml is valid"

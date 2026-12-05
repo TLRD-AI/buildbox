@@ -37,7 +37,11 @@ Determinate Nix works seamlessly with macOS's sealed Signed System Volume (SSV) 
 curl --proto '=https' --tlsv1.2 -sSf -L https://install.determinate.systems/nix | sh -s -- install
 ```
 
-Open a fresh terminal (or source `/nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh`), verify `nix --version`, then install `direnv` + `nix-direnv`:
+Open a fresh terminal (or source `/nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh`) and verify `nix --version`.
+
+> **Managed Macs:** on a Mac described in `nix/inventory.nix`, skip the rest of this phase: `sudo darwin-rebuild switch --flake .#mac-mini` installs direnv, nix-direnv and the zsh hook through Home Manager, and imperative `nix profile add` entries would conflict with it. The manual steps below are only for a Mac that is not managed by this flake.
+
+Install `direnv` + `nix-direnv`:
 
 ```zsh
 nix profile add nixpkgs#direnv nixpkgs#nix-direnv
