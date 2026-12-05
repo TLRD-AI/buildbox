@@ -37,7 +37,7 @@ if [ -e /workspace/.git ] && [ -d /workspace/scripts/git-hooks ]; then
 fi
 
 echo "[devcontainer post-create] Installing direnv + nix-direnv pinned by /workspace/flake.lock..."
-nix build /workspace#devcontainer-tools --profile /nix/var/nix/profiles/buildbox-tools
+nix build --no-link /workspace#devcontainer-tools --profile /nix/var/nix/profiles/buildbox-tools
 
 echo "[devcontainer post-create] Populating Nix devShell from /workspace/flake.nix..."
 nix develop /workspace --profile /nix/var/nix/profiles/buildbox-dev --command bash -c '
