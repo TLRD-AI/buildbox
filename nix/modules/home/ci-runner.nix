@@ -243,6 +243,7 @@ let
           TimeoutStopSec = "5min";
           NoNewPrivileges = true;
         }
+        // lib.optionalAttrs (cfg.slice != { }) { Slice = "buildbox-ci.slice"; }
         // r.serviceConfig;
         Install.WantedBy = [ "default.target" ];
       };
@@ -307,6 +308,28 @@ in
       description = "Packages on PATH for every runner of this user.";
     };
 
+    slice = lib.mkOption {
+      type = lib.types.attrsOf (
+        lib.types.oneOf [
+          lib.types.str
+          lib.types.int
+        ]
+      );
+      default = { };
+      example = {
+        MemoryHigh = "10G";
+        MemoryMax = "14G";
+        CPUWeight = 50;
+        IOWeight = 50;
+      };
+      description = ''
+        systemd [Slice] settings for a `buildbox-ci.slice` that holds all of this
+        user's runners (Linux). Limits set here are shared, so adding runners runs
+        more jobs at once without raising the total CI may take from the desktop.
+        Empty means no shared slice.
+      '';
+    };
+
     janitor = {
       enable = lib.mkOption {
         type = lib.types.bool;
@@ -359,6 +382,12 @@ in
               };
             };
           };
+        systemd.user.slices = lib.mkIf (cfg.slice != { }) {
+          buildbox-ci = {
+            Unit.Description = "Buildbox CI runners (shared resource limits)";
+            Slice = cfg.slice;
+          };
+        };
         systemd.user.timers = lib.mkIf cfg.janitor.enable {
           ci-janitor = {
             Unit.Description = "Buildbox CI janitor";

@@ -29,40 +29,64 @@
     claudeDesktop = true;
     kernelModules = [ "vhost_vsock" ];
     kvmUsers = [ "bmw" ];
-    runners = {
-      # Org runner for PRIVATE TLRD-AI repos only (plan 7): keep "Allow public
-      # repositories" off on the Default runner group. Runs as the desktop user so
-      # jobs share its Nix profile and rootless Podman, with cgroup limits so CI
-      # loses to the desktop. Paths match the plan-7 layout so the existing
-      # registration is adopted without a new token.
-      fedora-kinoite = {
-        user = "bmw";
-        url = "https://github.com/TLRD-AI";
-        name = "fedora-kinoite";
-        labels = [
-          "kinoite"
-          "nix"
-        ];
-        runnerGroup = "Default";
-        tokenFile = "/home/bmw/.config/github-runner/registration-token";
-        stateDir = "/home/bmw/.local/share/github-runner";
-        workDir = "/home/bmw/.cache/github-runner/_work";
-        cleanWorkOnStart = false;
-        workRetentionDays = 14;
-        extraEnvironment = {
-          DOCKER_HOST = "unix://%t/podman/podman.sock";
-          DOCKER_BUILDKIT = "0";
-          COMPOSE_BAKE = "false";
+    # Nix starts store GC below nixMinFree and stops at nixMaxFree. The module
+    # defaults (10G / 40G) are above what this /home has free, so every
+    # `nix develop` in CI ran a GC pass. Raise these again once there is room.
+    nixMinFree = "4G";
+    nixMaxFree = "12G";
+    # One systemd slice holds every runner below, so 3 runners share the limits
+    # that 1 runner had: CI as a whole still loses to the desktop.
+    runnerSlice = {
+      MemoryHigh = "10G";
+      MemoryMax = "14G";
+      CPUWeight = 50;
+      IOWeight = 50;
+    };
+    runners =
+      let
+        # Org runner for PRIVATE TLRD-AI repos only (plan 7): keep "Allow public
+        # repositories" off on the Default runner group. Runs as the desktop user so
+        # jobs share its Nix profile and rootless Podman.
+        tlrdRunner = {
+          user = "bmw";
+          url = "https://github.com/TLRD-AI";
+          labels = [
+            "kinoite"
+            "nix"
+          ];
+          runnerGroup = "Default";
+          cleanWorkOnStart = false;
+          workRetentionDays = 14;
+          extraEnvironment = {
+            DOCKER_HOST = "unix://%t/podman/podman.sock";
+            DOCKER_BUILDKIT = "0";
+            COMPOSE_BAKE = "false";
+          };
+          serviceConfig.Nice = 10;
         };
-        serviceConfig = {
-          Nice = 10;
-          CPUWeight = 50;
-          IOWeight = 50;
-          MemoryHigh = "10G";
-          MemoryMax = "14G";
+      in
+      {
+        # Paths match the plan-7 layout so the existing registration is adopted
+        # without a new token.
+        fedora-kinoite = tlrdRunner // {
+          name = "fedora-kinoite";
+          tokenFile = "/home/bmw/.config/github-runner/registration-token";
+          stateDir = "/home/bmw/.local/share/github-runner";
+          workDir = "/home/bmw/.cache/github-runner/_work";
+        };
+        # Extra instances so a workflow's jobs run in parallel. Each needs its own
+        # one-time registration token in ~/.config/buildbox/runners/<name>.token.
+        fedora-kinoite-2 = tlrdRunner // {
+          name = "fedora-kinoite-2";
+          stateDir = "/home/bmw/.local/share/github-runner-2";
+          workDir = "/home/bmw/.cache/github-runner-2/_work";
+        };
+        fedora-kinoite-3 = tlrdRunner // {
+          name = "fedora-kinoite-3";
+          stateDir = "/home/bmw/.local/share/github-runner-3";
+          workDir = "/home/bmw/.cache/github-runner-3/_work";
         };
       };
-    };
   };
 
   mac = {

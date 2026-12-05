@@ -70,6 +70,7 @@
           username,
           profile,
           runners ? { },
+          runnerSlice ? { },
           extraModules ? [ ],
         }:
         home-manager.lib.homeManagerConfiguration {
@@ -87,6 +88,7 @@
               buildbox.ciRunner = lib.mkIf (runners != { }) {
                 enable = true;
                 inherit runners;
+                slice = runnerSlice;
               };
             }
           ]
@@ -108,10 +110,14 @@
                 lingerUsers = lib.unique ([ host.ciUser ] ++ runnerUsers host);
                 kernelModules = host.kernelModules or [ ];
                 kvmUsers = host.kvmUsers or [ ];
-                nix.trustedUsers = [
-                  "root"
-                  host.user
-                ];
+                nix = {
+                  trustedUsers = [
+                    "root"
+                    host.user
+                  ];
+                }
+                // lib.optionalAttrs (host ? nixMinFree) { minFree = host.nixMinFree; }
+                // lib.optionalAttrs (host ? nixMaxFree) { maxFree = host.nixMaxFree; };
               };
             }
           ];
@@ -230,6 +236,7 @@
           username = inventory.fedora.user;
           profile = "workstation";
           runners = runnersFor inventory.fedora inventory.fedora.user;
+          runnerSlice = inventory.fedora.runnerSlice or { };
           extraModules = [
             { buildbox.workstation.claudeDesktop.enable = inventory.fedora.claudeDesktop or false; }
           ];
