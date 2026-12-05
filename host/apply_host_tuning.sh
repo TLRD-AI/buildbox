@@ -237,6 +237,32 @@ print_status() {
     if [ -r /etc/nix/nix.custom.conf ]; then
         echo "  nix trusted-users             : $(grep -E '^trusted-users' /etc/nix/nix.custom.conf | cut -d= -f2- | xargs || true)"
     fi
+    for unit in "${TARGET_HOME}"/.config/systemd/user/github-runner-*.service; do
+        [ -e "${unit}" ] || continue
+        unit="$(basename "${unit}")"
+        printf '  %-30s: %s\n' "${unit} (${TARGET_USER})" \
+            "$(sudo -u "${TARGET_USER}" XDG_RUNTIME_DIR="/run/user/$(id -u "${TARGET_USER}")" systemctl --user is-active "${unit}" 2>/dev/null || echo inactive)"
+    done
+
+    echo ""
+    echo "[13] Claude Desktop (Home Manager, plan 6) & Cowork Prerequisites:"
+    local claude_bin="${TARGET_HOME}/.nix-profile/bin/claude-desktop"
+    if [ -x "${claude_bin}" ]; then
+        echo "  claude-desktop                : installed ($(readlink -f "${claude_bin}" | sed -E 's#^/nix/store/[a-z0-9]+-##; s#/bin/claude-desktop$##'))"
+    else
+        echo "  claude-desktop                : not installed (claudeDesktop = true in nix/inventory.nix)"
+    fi
+    local scheme_handler
+    scheme_handler="$(xdg-mime query default x-scheme-handler/claude 2>/dev/null || true)"
+    echo "  claude:// scheme handler      : ${scheme_handler:-unset}"
+    if id -nG "${TARGET_USER}" 2>/dev/null | tr ' ' '\n' | grep -qx kvm; then
+        echo "  kvm group membership          : yes"
+    else
+        echo "  kvm group membership          : no (add the user to kvmUsers in nix/inventory.nix, run host-switch, re-login)"
+    fi
+    echo "  /dev/kvm                      : $([ -e /dev/kvm ] && echo present || echo missing)"
+    echo "  /dev/vhost-vsock              : $([ -e /dev/vhost-vsock ] && echo present || echo missing)"
+    echo "  modules-load.d (buildbox)     : $(cat /etc/modules-load.d/99-buildbox.conf 2>/dev/null | grep -v '^#' | xargs || echo none)"
 }
 
 print_status

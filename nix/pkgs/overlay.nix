@@ -9,6 +9,9 @@ final: prev: {
     text = builtins.readFile ./ai-session.sh;
   };
 
+  # Unfree: allowed by name in flake.nix (pkgsFor). Linux only.
+  claude-desktop = final.callPackage ./claude-desktop { };
+
   # nixpkgs marks newt broken on Darwin only because its test suite needs
   # network access in the sandbox; the binary itself works. Build it from the
   # same pinned source without tests instead of downloading a release binary.

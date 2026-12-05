@@ -73,43 +73,13 @@ let
       exec "$real_chromium" "$@"
     fi
 
+    ${import ./lib/host-nvidia-gl.nix}
+
+    # Allow forcing software WebGL via BUILDBOX_CHROME_SOFTWARE_GL=1
     force_sw="''${BUILDBOX_CHROME_SOFTWARE_GL:-''${TLRD_CHROME_SOFTWARE_GL:-0}}"
 
-    has_nvidia_egl=0
-    nvidia_lib_dir=""
-    if [ -r /usr/share/glvnd/egl_vendor.d/10_nvidia.json ]; then
-      for dir in /usr/lib64 /usr/lib/x86_64-linux-gnu /usr/lib; do
-        if [ -r "$dir/libEGL_nvidia.so.0" ] && [ -r "$dir/libGLX_nvidia.so.0" ]; then
-          has_nvidia_egl=1
-          nvidia_lib_dir="$dir"
-          break
-        fi
-      done
-    fi
-
-    if [ "$has_nvidia_egl" -eq 1 ] && [ "$force_sw" != "1" ]; then
-      # Symlink only NVIDIA GL/EGL libraries into an isolated cache directory so
-      # host libc.so.6 / libstdc++ never override Nix's glibc.
-      cache_root="''${XDG_CACHE_HOME:-$HOME/.cache}/buildbox-nix-gl"
-      mkdir -p "$cache_root"
-      target_id="$(readlink -f "$nvidia_lib_dir/libEGL_nvidia.so.0" 2>/dev/null || echo "$nvidia_lib_dir/libEGL_nvidia.so.0")"
-      stamp_file="$cache_root/.stamp"
-      if [ ! -f "$stamp_file" ] || [ "$(cat "$stamp_file" 2>/dev/null || true)" != "$target_id" ]; then
-        for pattern in 'lib*nvidia*.so*' 'libEGL_nvidia*.so*' 'libGLX_nvidia*.so*' 'libGLESv2_nvidia*.so*'; do
-          for lib in "$nvidia_lib_dir"/$pattern; do
-            [ -e "$lib" ] && ln -sfn "$lib" "$cache_root/"
-          done
-        done
-        printf '%s\n' "$target_id" > "$stamp_file"
-      fi
-      export __EGL_VENDOR_LIBRARY_FILENAMES="/usr/share/glvnd/egl_vendor.d/10_nvidia.json"
-      export __GLX_VENDOR_LIBRARY_NAME="nvidia"
-      if [ -r /usr/share/vulkan/icd.d/nvidia_icd.x86_64.json ]; then
-        export VK_ICD_FILENAMES="/usr/share/vulkan/icd.d/nvidia_icd.x86_64.json"
-      elif [ -r /etc/vulkan/icd.d/nvidia_icd.x86_64.json ]; then
-        export VK_ICD_FILENAMES="/etc/vulkan/icd.d/nvidia_icd.x86_64.json"
-      fi
-      export LD_LIBRARY_PATH="$cache_root''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    # Only host NVIDIA vendor libs, never host glibc (nix/lib/host-nvidia-gl.nix)
+    if buildbox_setup_host_nvidia_gl "" buildbox-nix-gl; then
       exec "$real_chromium" "$@"
     fi
 

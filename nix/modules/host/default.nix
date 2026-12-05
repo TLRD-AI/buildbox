@@ -75,6 +75,8 @@ let
       TUNED_PROFILE=${lib.escapeShellArg cfg.tuned.profile}
       EPP=${lib.escapeShellArg cfg.cpu.epp}
       LINGER_USERS=${lib.escapeShellArg (lib.concatStringsSep " " cfg.lingerUsers)}
+      KVM_USERS=${lib.escapeShellArg (lib.concatStringsSep " " cfg.kvmUsers)}
+      KERNEL_MODULES=${lib.escapeShellArg (lib.concatStringsSep " " cfg.kernelModules)}
       NVIDIA_CDI=${lib.boolToString cfg.nvidiaCdi.enable}
       LEGACY_PATHS=${lib.escapeShellArg (lib.concatStringsSep " " cfg.legacyPaths)}
       EOF
@@ -160,6 +162,24 @@ in
       };
     };
 
+    kernelModules = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "vhost_vsock" ];
+      description = "Kernel modules to load at boot (modules-load.d) and right away on switch.";
+    };
+
+    kvmUsers = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = ''
+        Users added to the `kvm` group (Claude Desktop Cowork VMs). Fedora Atomic keeps
+        system groups in /usr/lib/group, which usermod cannot edit, so switch first
+        copies the `kvm` entry into /etc/group. Membership is additive and is not
+        removed when a user leaves this list.
+      '';
+    };
+
     nvidiaCdi.enable = lib.mkOption {
       type = lib.types.bool;
       default = true;
@@ -178,6 +198,7 @@ in
         "sysctl.d/99-tlrd-buildbox.conf"
         "systemd/zram-generator.conf.d/99-tlrd.conf"
         "udev/rules.d/99-tlrd-amd-pstate.rules"
+        "modules-load.d/99-buildbox-vhost-vsock.conf"
       ];
       description = "Files from older, imperative Buildbox versions that switch deletes.";
     };
@@ -243,6 +264,16 @@ in
         max-free = ${cfg.nix.maxFree}
         ${cfg.nix.extraConfig}
       '';
+      "modules-load.d/99-buildbox.conf" =
+        if cfg.kernelModules == [ ] then
+          null
+        else
+          {
+            text = ''
+              # Managed by Buildbox (nix/modules/host). Do not edit; change the flake.
+              ${lib.concatStringsSep "\n" cfg.kernelModules}
+            '';
+          };
       "systemd/system/buildbox-nvidia-cdi.service" =
         if cfg.nvidiaCdi.enable then { text = nvidiaCdiUnit; } else null;
     };

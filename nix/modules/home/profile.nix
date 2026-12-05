@@ -30,5 +30,9 @@ in
     buildbox.services.filebrowserQuantum.enable = lib.mkDefault isWorkstation;
     buildbox.services.pangolinNewt.enable = lib.mkDefault isWorkstation;
     buildbox.ciRunner.enable = lib.mkDefault isCiRunner;
+    # A workstation that hosts a runner (enabled explicitly from the inventory) keeps
+    # its own Home Manager generations and prunes runner scratch daily.
+    buildbox.ciRunner.janitor.collectGarbage = lib.mkDefault isCiRunner;
+    buildbox.ciRunner.janitor.schedule = lib.mkDefault (if isWorkstation then "daily" else "Sun 04:00");
   };
 }

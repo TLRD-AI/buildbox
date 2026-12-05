@@ -75,12 +75,23 @@ deletes data; each step can be undone.
    after the inventory, not the hostname, so always pass `--flake .#mac-mini`.
 5. Declare runners and add tokens: [`ci-runners.md`](ci-runners.md#4-macos).
 
-## In-progress branches
+## Claude Desktop and the Fedora runner (plans 6 and 7)
 
-The Claude Desktop work (`feat/claude-desktop-nix`) touches `flake.nix`,
-`scripts/verify.sh` and `host/apply_host_tuning.sh`. When rebasing it onto this layout:
-put `claude-desktop` into `nix/pkgs/overlay.nix` and `packages` (Linux only), its
-unfree allowance into `pkgsFor` in `flake.nix`, the `vhost_vsock` module and `kvm`
-group step into `nix/modules/host` (as `files."modules-load.d/..."` and a workstation-only
-option), and its desktop/MIME registration into the Home Manager `workstation` module.
-Skip its update check when `CI` is set so CI does not depend on Anthropic's apt index.
+Both landed on `main` while this layout was in review and are now declared in
+`nix/inventory.nix` instead of `flake.nix` / `apply_host_tuning.sh`:
+
+| Before | Now |
+| :--- | :--- |
+| `nix profile add .#claude-desktop` + `apply_host_tuning.sh --user-desktop` | `claudeDesktop = true` (Home Manager installs it and registers `claude://` + MIME) |
+| `host/etc/modules-load.d/99-buildbox-vhost-vsock.conf`, `--apply` kvm step | `kernelModules = [ "vhost_vsock" ]`, `kvmUsers = [ "bmw" ]` (host-switch) |
+| `buildbox.services.githubRunner` (`github-runner.service`, `github-runner-janitor.timer`) | `runners.fedora-kinoite` with `user = "bmw"` (`github-runner-fedora-kinoite.service`, `ci-janitor.timer`) |
+
+Steps, after the Fedora steps above:
+
+1. `nix profile remove claude-desktop` (Home Manager now owns it; two installs collide).
+2. Switch Home Manager. The old `github-runner.service` and janitor timer disappear and
+   `github-runner-fedora-kinoite.service` starts with the same state and work paths, so the
+   existing registration is adopted and no new token is needed. Same name, labels, cgroup
+   limits and Podman `DOCKER_HOST` as before.
+3. Run `host-switch`: it replaces the old `99-buildbox-vhost-vsock.conf` with
+   `99-buildbox.conf`, loads `vhost_vsock`, and keeps you in `kvm`.

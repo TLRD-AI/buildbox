@@ -36,11 +36,11 @@ echo "🔍 Buildbox Verification Pipeline"
 echo "================================================================"
 
 echo ""
-echo "[1/5] Secret & Host-Artifact Guardrail Audit..."
+echo "[1/6] Secret & Host-Artifact Guardrail Audit..."
 bash "${REPO_ROOT}/scripts/check_secrets.sh" --all
 
 echo ""
-echo "[2/5] Shell Script Syntax & ShellCheck Validation..."
+echo "[2/6] Shell Script Syntax & ShellCheck Validation..."
 SHELL_FILES=(
     ".devcontainer/init-host.sh"
     ".devcontainer/post-create.sh"
@@ -49,6 +49,7 @@ SHELL_FILES=(
     "nix/modules/host/switch.sh"
     "scripts/check_secrets.sh"
     "scripts/verify.sh"
+    "scripts/update-claude-desktop.sh"
     "scripts/git-hooks/pre-commit"
 )
 for sh_file in "${SHELL_FILES[@]}"; do
@@ -64,7 +65,7 @@ else
 fi
 
 echo ""
-echo "[3/5] Nix DevShell Toolchain & Native Library Verification..."
+echo "[3/6] Nix DevShell Toolchain & Native Library Verification..."
 MISSING_TOOLS=0
 for tool in python3 uv node npm flutter dart brotli gzip rg fd wasm-opt jq docker; do
     if command -v "${tool}" >/dev/null 2>&1; then
@@ -92,7 +93,7 @@ else
 fi
 
 echo ""
-echo "[4/5] Devcontainer Compose Configuration Validation..."
+echo "[4/6] Devcontainer Compose Configuration Validation..."
 # The /nix named volume is versioned with the image's Nix so a bump never hides
 # behind a stale store; all three places must agree.
 df_nix="$(sed -n 's/^ARG NIX_VERSION=//p' .devcontainer/Dockerfile.dev)"
@@ -112,7 +113,7 @@ else
 fi
 
 echo ""
-echo "[5/5] Linux Chromium / WebGL (GPU or SwiftShader) Smoke Check..."
+echo "[5/6] Linux Chromium / WebGL (GPU or SwiftShader) Smoke Check..."
 if [ "${QUICK_MODE}" = true ]; then
     echo "  ℹ Skipped in --quick mode"
 elif [ "$(uname -s)" = "Linux" ] && [ -n "${CHROME_BIN:-}" ] && [ -x "${CHROME_BIN}" ]; then
@@ -125,6 +126,26 @@ elif [ "$(uname -s)" = "Linux" ] && [ -n "${CHROME_BIN:-}" ] && [ -x "${CHROME_B
     fi
 else
     echo "  ℹ Skipping Linux CHROME_BIN smoke check on $(uname -s)"
+fi
+
+echo ""
+echo "[6/6] Claude Desktop Package (plan 6) Evaluation..."
+if [ "$(uname -s)" = "Linux" ] && command -v nix >/dev/null 2>&1; then
+    nix_system="$(nix eval --impure --raw --expr builtins.currentSystem)"
+    if jq -e --arg s "${nix_system}" '.systems[$s].sha256 | test("^[0-9a-f]{64}$")' \
+        nix/pkgs/claude-desktop/source.json >/dev/null; then
+        drv_name="$(nix eval --raw ".#packages.${nix_system}.claude-desktop.name")"
+        echo "  ✔ ${drv_name} evaluates for ${nix_system} (pinned via source.json)"
+    else
+        echo "  ℹ No claude-desktop pin for ${nix_system}; skipping"
+    fi
+    # CI must not depend on Anthropic's apt index being reachable
+    if [ "${QUICK_MODE}" = false ] && [ -z "${CI:-}" ]; then
+        bash scripts/update-claude-desktop.sh --check \
+            || echo "  ℹ A newer Claude Desktop is available: run scripts/update-claude-desktop.sh"
+    fi
+else
+    echo "  ℹ Skipping claude-desktop evaluation on $(uname -s)"
 fi
 
 echo ""

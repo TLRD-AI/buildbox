@@ -64,6 +64,7 @@ A reproducible, zero-snowflake template for **CI/CD and development machines**: 
 | [`.envrc`](.envrc) & [`.env.example`](.env.example) | `direnv` + `nix-direnv` activation and zero-secret local env template |
 | [`.devcontainer/`](.devcontainer/README.md) | Nix-backed devcontainer (pinned Nix, flake-locked direnv, versioned `/nix` volume) |
 | [`host/`](host/README.md) | Fedora bootstrap files (`prepare-root.conf`, `nix-mkdir.service`) and the read-only `apply_host_tuning.sh --status` report |
+| [`nix/pkgs/claude-desktop/`](nix/pkgs/claude-desktop/default.nix) & [`scripts/update-claude-desktop.sh`](scripts/update-claude-desktop.sh) | Anthropic's official Claude Desktop `.deb` in a pinned `buildFHSEnv`, installed by Home Manager when `claudeDesktop = true` in the inventory; see [plan 6](docs/plans/plan-6-claude-desktop.md) |
 | [`templates/workflows/`](templates/workflows) | Copy-in workflows for the self-hosted Mac (Xcode) and Fedora runners |
 | [`scripts/verify.sh`](scripts/verify.sh) | Secrets hygiene, `shellcheck`, Nix toolchain & native C libraries, Compose config, devcontainer Nix pin, headless Chromium |
 | [`scripts/check_secrets.sh`](scripts/check_secrets.sh) & [`scripts/git-hooks/`](scripts/git-hooks/README.md) | Secret and host-artifact scanner run by `pre-commit` and CI |

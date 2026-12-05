@@ -124,6 +124,9 @@ post_actions() {
   if changed 'systemd/zram-generator.conf.d/*'; then
     say "  ℹ zram settings change on next boot (or: systemctl restart systemd-zram-setup@zram0)"
   fi
+  if changed 'modules-load.d/*'; then
+    for mod in $KERNEL_MODULES; do modprobe "$mod" 2>/dev/null || say "  ⚠ could not load kernel module $mod"; done
+  fi
   if changed 'nix/*'; then
     systemctl try-restart nix-daemon.service determinate-nixd.service 2>/dev/null || true
   fi
@@ -211,7 +214,7 @@ while IFS=$'\t' read -r mode rel; do
 done <"$NEW_MANIFEST"
 
 if [ "$MODE" = dry-run ]; then
-  say "Dry run: tuned=$TUNED_PROFILE epp=$EPP linger=[$LINGER_USERS] nvidia_cdi=$NVIDIA_CDI"
+  say "Dry run: tuned=$TUNED_PROFILE epp=$EPP linger=[$LINGER_USERS] kvm=[$KVM_USERS] modules=[$KERNEL_MODULES] nvidia_cdi=$NVIDIA_CDI"
   exit 0
 fi
 
@@ -230,6 +233,15 @@ for user in $LINGER_USERS; do
     loginctl enable-linger "$user" || say "  ⚠ could not enable linger for $user"
   else
     say "  ℹ user '$user' does not exist yet: sudo useradd --create-home $user (see docs/ci-runners.md)"
+  fi
+done
+for user in $KVM_USERS; do
+  id "$user" >/dev/null 2>&1 || continue
+  if ! grep -q '^kvm:' /etc/group && grep -q '^kvm:' /usr/lib/group 2>/dev/null; then
+    grep '^kvm:' /usr/lib/group >>/etc/group
+  fi
+  if grep -q '^kvm:' /etc/group && ! id -nG "$user" | tr ' ' '\n' | grep -qx kvm; then
+    usermod -aG kvm "$user" && say "  + $user added to kvm (log out and back in)"
   fi
 done
 if [ -e /dev/nvidiactl ]; then

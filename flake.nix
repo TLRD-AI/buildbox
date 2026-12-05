@@ -37,12 +37,28 @@
         f: lib.genAttrs supportedSystems (system: f system nixpkgs.legacyPackages.${system});
 
       overlay = import ./nix/pkgs/overlay.nix;
+      # Unfree packages are opted in by name only (Anthropic's Claude Desktop binary).
+      nixpkgsConfig.allowUnfreePredicate =
+        pkg:
+        builtins.elem (lib.getName pkg) [
+          "claude-desktop"
+          "claude-desktop-unwrapped"
+        ];
       pkgsFor =
         system:
         import nixpkgs {
           inherit system;
           overlays = [ overlay ];
+          config = nixpkgsConfig;
         };
+
+      # Inventory runners run as `ciUser` unless they set `user`.
+      runnersFor =
+        host: username:
+        lib.mapAttrs (_: r: removeAttrs r [ "user" ]) (
+          lib.filterAttrs (_: r: (r.user or host.ciUser) == username) host.runners
+        );
+      runnerUsers = host: lib.unique (map (r: r.user or host.ciUser) (lib.attrValues host.runners));
 
       homeModules = ./nix/modules/home;
 
@@ -68,7 +84,10 @@
               };
               programs.home-manager.enable = true;
               buildbox.profile = profile;
-              buildbox.ciRunner.runners = runners;
+              buildbox.ciRunner = lib.mkIf (runners != { }) {
+                enable = true;
+                inherit runners;
+              };
             }
           ]
           ++ extraModules;
@@ -86,7 +105,9 @@
             {
               buildbox.host = {
                 inherit (host) workload;
-                lingerUsers = [ host.ciUser ];
+                lingerUsers = lib.unique ([ host.ciUser ] ++ runnerUsers host);
+                kernelModules = host.kernelModules or [ ];
+                kvmUsers = host.kvmUsers or [ ];
                 nix.trustedUsers = [
                   "root"
                   host.user
@@ -103,7 +124,9 @@
         nix-darwin.lib.darwinSystem {
           specialArgs = { inherit host; };
           modules = [
-            { nixpkgs.overlays = [ overlay ]; }
+            {
+              nixpkgs.overlays = [ overlay ];
+            }
             ./nix/modules/darwin
             ./nix/hosts/mac-mini.nix
             home-manager.darwinModules.home-manager
@@ -118,11 +141,28 @@
                     programs.home-manager.enable = true;
                   }
                 ];
-                users.${host.user}.buildbox.profile = "workstation";
-                users.${host.ciUser} = {
-                  buildbox.profile = "ci-runner";
-                  buildbox.ciRunner.runners = host.runners;
-                };
+                users =
+                  lib.genAttrs
+                    (lib.unique (
+                      [
+                        host.user
+                        host.ciUser
+                      ]
+                      ++ runnerUsers host
+                    ))
+                    (
+                      u:
+                      let
+                        runners = runnersFor host u;
+                      in
+                      {
+                        buildbox.profile = if u == host.ciUser then "ci-runner" else "workstation";
+                        buildbox.ciRunner = lib.mkIf (runners != { }) {
+                          enable = true;
+                          inherit runners;
+                        };
+                      }
+                    );
               };
             }
           ];
@@ -164,6 +204,10 @@
             ];
           };
         }
+        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          # `nix profile add .#claude-desktop` without Home Manager (plan 6)
+          inherit (pkgs) claude-desktop;
+        }
         // lib.optionalAttrs (system == inventory.fedora.system) {
           host-switch = fedoraHost.config.build.switch;
           host-etc = fedoraHost.config.build.etc;
@@ -185,11 +229,16 @@
           inherit (inventory.fedora) system;
           username = inventory.fedora.user;
           profile = "workstation";
+          runners = runnersFor inventory.fedora inventory.fedora.user;
+          extraModules = [
+            { buildbox.workstation.claudeDesktop.enable = inventory.fedora.claudeDesktop or false; }
+          ];
         };
         "${inventory.fedora.ciUser}@${inventory.fedora.hostname}" = mkHome {
-          inherit (inventory.fedora) system runners;
+          inherit (inventory.fedora) system;
           username = inventory.fedora.ciUser;
           profile = "ci-runner";
+          runners = runnersFor inventory.fedora inventory.fedora.ciUser;
         };
       };
 

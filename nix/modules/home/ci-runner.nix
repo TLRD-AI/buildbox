@@ -73,6 +73,46 @@ let
           default = { };
           description = "Extra environment variables for the runner process.";
         };
+        stateDir = lib.mkOption {
+          type = lib.types.str;
+          default = "${stateRoot}/${name}";
+          description = "RUNNER_ROOT: runner credentials (.runner, .credentials*) and _diag logs.";
+        };
+        workDir = lib.mkOption {
+          type = lib.types.str;
+          default = "${config.xdg.cacheHome}/github-runner/${name}/_work";
+          description = "Job working directory (checkouts, _temp, _actions).";
+        };
+        cleanWorkOnStart = lib.mkOption {
+          type = lib.types.bool;
+          default = true;
+          description = ''
+            Empty workDir every time the runner starts. Turn off on a workstation
+            where warm checkouts matter; the janitor then prunes checkouts idle for
+            `workRetentionDays`.
+          '';
+        };
+        workRetentionDays = lib.mkOption {
+          type = lib.types.ints.positive;
+          default = 14;
+          description = "Janitor deletes checkouts under workDir untouched for this many days.";
+        };
+        serviceConfig = lib.mkOption {
+          type = lib.types.attrsOf (
+            lib.types.oneOf [
+              lib.types.str
+              lib.types.int
+              lib.types.bool
+            ]
+          );
+          default = { };
+          example = {
+            Nice = 10;
+            MemoryHigh = "10G";
+            MemoryMax = "14G";
+          };
+          description = "Extra systemd [Service] settings (Linux), e.g. cgroup limits so CI loses to the desktop.";
+        };
       };
     };
 
@@ -94,8 +134,7 @@ let
   mkRunner =
     name: r:
     let
-      stateDir = "${stateRoot}/${name}";
-      workDir = "${stateDir}/work";
+      inherit (r) stateDir workDir;
       registration = builtins.toFile "github-runner-${name}.json" (
         builtins.toJSON {
           inherit (r)
@@ -121,10 +160,15 @@ let
           token_file=${lib.escapeShellArg r.tokenFile}
           export RUNNER_ROOT="$state"
           mkdir -p "$state" "$work"
+          chmod 700 "$state"
 
+          # Adopt a runner registered before this module tracked its registration.
+          if [ -f "$state/.runner" ] && [ ! -e "$state/.buildbox-registration.json" ]; then
+            cp ${registration} "$state/.buildbox-registration.json"
+          fi
           # Re-register when the declared registration changed or the runner is ephemeral.
           if ${lib.boolToString r.ephemeral} || ! cmp -s ${registration} "$state/.buildbox-registration.json"; then
-            find "$state" -mindepth 1 -maxdepth 1 ! -name work -exec rm -rf {} +
+            rm -rf "$state/.runner" "$state"/.credentials* "$state/.buildbox-registration.json"
           fi
 
           if [ ! -f "$state/.runner" ]; then
@@ -143,7 +187,7 @@ let
             )
             ${lib.optionalString (
               r.labels != [ ]
-            ) "args+=(--labels ${lib.escapeShellArg (lib.concatStringsSep "," r.labels)})"}
+            ) "labels=${lib.escapeShellArg (lib.concatStringsSep "," r.labels)}; args+=(--labels \"$labels\")"}
             ${lib.optionalString r.replace "args+=(--replace)"}
             ${lib.optionalString r.ephemeral "args+=(--ephemeral)"}
             ${lib.optionalString (
@@ -154,11 +198,19 @@ let
               *) args+=(--token "$token") ;;
             esac
             ${cfg.package}/bin/Runner.Listener configure "''${args[@]}"
+            unset token
             cp ${registration} "$state/.buildbox-registration.json"
+            # A registration token is single-use; a PAT is kept for re-registration.
+            case "$(tr -d '[:space:]' <"$token_file")" in
+              ghp_* | gho_* | ghs_* | github_pat_*) ;;
+              *) rm -f "$token_file" ;;
+            esac
           fi
 
-          # Fresh workspace for every start; job checkouts never accumulate.
-          find "$work" -mindepth 1 -delete 2>/dev/null || true
+          ${lib.optionalString r.cleanWorkOnStart ''
+            # Fresh workspace for every start; job checkouts never accumulate.
+            find "$work" -mindepth 1 -delete 2>/dev/null || true
+          ''}
           exec ${cfg.package}/bin/Runner.Listener run --startuptype service
         '';
       };
@@ -190,7 +242,8 @@ let
           KillSignal = "SIGINT";
           TimeoutStopSec = "5min";
           NoNewPrivileges = true;
-        };
+        }
+        // r.serviceConfig;
         Install.WantedBy = [ "default.target" ];
       };
       launchd = {
@@ -211,6 +264,30 @@ let
     };
 
   runners = lib.mapAttrs mkRunner cfg.runners;
+
+  # Per-runner pruning that ci-janitor cannot know about (work dirs are configurable).
+  runnerPrune = pkgs.writeShellApplication {
+    name = "buildbox-runner-prune";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.findutils
+    ];
+    text =
+      lib.concatStrings (
+        lib.mapAttrsToList (_: r: ''
+          state=${lib.escapeShellArg r.stateDir}
+          work=${lib.escapeShellArg r.workDir}
+          find "$state/_diag" -type f -mtime +7 -delete 2>/dev/null || true
+          find "$work/_temp" -mindepth 1 -mtime +1 -delete 2>/dev/null || true
+          find "$work/_actions" -mindepth 2 -maxdepth 2 -type d -mtime +30 -exec rm -rf {} + 2>/dev/null || true
+          find "$work" -mindepth 1 -maxdepth 1 -type d ! -name '_*' -mtime +${toString r.workRetentionDays} \
+            -exec rm -rf {} + 2>/dev/null || true
+        '') cfg.runners
+      )
+      + ''
+        ${lib.optionalString cfg.janitor.collectGarbage "${pkgs.ci-tools}/bin/ci-janitor"}
+      '';
+  };
 in
 {
   options.buildbox.ciRunner = {
@@ -230,10 +307,27 @@ in
       description = "Packages on PATH for every runner of this user.";
     };
 
-    janitor.enable = lib.mkOption {
-      type = lib.types.bool;
-      default = true;
-      description = "Run ci-janitor weekly (Sunday 04:00) to prune runner, Xcode and user-profile leftovers.";
+    janitor = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Prune runner work dirs, logs and Xcode leftovers on a schedule.";
+      };
+      schedule = lib.mkOption {
+        type = lib.types.str;
+        default = "Sun 04:00";
+        example = "daily";
+        description = "systemd OnCalendar expression (Linux). macOS always runs weekly, Sunday 04:00.";
+      };
+      collectGarbage = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Also run ci-janitor: Xcode/Podman caches and `nix-collect-garbage
+          --delete-older-than 14d` for this user's profiles. Turn off for an
+          interactive user who wants older Home Manager generations kept.
+        '';
+      };
     };
   };
 
@@ -241,6 +335,14 @@ in
     lib.mkMerge [
       {
         home.packages = [ pkgs.ci-tools ];
+        home.activation.buildboxRunnerDirs = lib.hm.dag.entryAfter [ "writeBoundary" ] (
+          lib.concatStrings (
+            lib.mapAttrsToList (_: r: ''
+              run mkdir -p ${lib.escapeShellArg (dirOf r.tokenFile)} ${lib.escapeShellArg r.stateDir}
+              run chmod 700 ${lib.escapeShellArg (dirOf r.tokenFile)} ${lib.escapeShellArg r.stateDir}
+            '') cfg.runners
+          )
+        );
       }
 
       (lib.mkIf isLinux {
@@ -251,16 +353,17 @@ in
               Unit.Description = "Buildbox CI janitor";
               Service = {
                 Type = "oneshot";
-                ExecStart = "${pkgs.ci-tools}/bin/ci-janitor";
+                ExecStart = lib.getExe runnerPrune;
                 Environment = [ "PATH=${basePath}" ];
+                Nice = 19;
               };
             };
           };
         systemd.user.timers = lib.mkIf cfg.janitor.enable {
           ci-janitor = {
-            Unit.Description = "Weekly Buildbox CI janitor";
+            Unit.Description = "Buildbox CI janitor";
             Timer = {
-              OnCalendar = "Sun 04:00";
+              OnCalendar = cfg.janitor.schedule;
               Persistent = true;
             };
             Install.WantedBy = [ "timers.target" ];
@@ -275,7 +378,7 @@ in
             ci-janitor = {
               enable = true;
               config = {
-                ProgramArguments = [ "${pkgs.ci-tools}/bin/ci-janitor" ];
+                ProgramArguments = [ (lib.getExe runnerPrune) ];
                 EnvironmentVariables.PATH = basePath;
                 StartCalendarInterval = [
                   {
