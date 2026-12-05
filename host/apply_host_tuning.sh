@@ -293,6 +293,28 @@ print_status() {
     else
         echo "  ai-session helper             : not installed"
     fi
+
+    echo ""
+    echo "[12] Claude Desktop (Nix FHS package, plan 6) & Cowork Prerequisites:"
+    local claude_bin="${TARGET_HOME}/.nix-profile/bin/claude-desktop"
+    if [ -x "${claude_bin}" ]; then
+        echo "  claude-desktop                : installed ($(readlink "${claude_bin}" | sed -E 's#^/nix/store/[a-z0-9]+-##; s#/bin/claude-desktop$##'))"
+    else
+        echo "  claude-desktop                : not installed (nix profile add .#claude-desktop)"
+    fi
+    local scheme_handler
+    scheme_handler="$(xdg-mime query default x-scheme-handler/claude 2>/dev/null || true)"
+    echo "  claude:// scheme handler      : ${scheme_handler:-unset}"
+    if id -nG "${TARGET_USER}" 2>/dev/null | tr ' ' '\n' | grep -qx kvm; then
+        echo "  kvm group membership          : yes"
+    elif grep -q '^kvm:' /etc/group 2>/dev/null; then
+        echo "  kvm group membership          : no (kvm in /etc/group; run --apply, then re-login)"
+    else
+        echo "  kvm group membership          : no (kvm only in /usr/lib/group; run --apply)"
+    fi
+    echo "  /dev/kvm                      : $([ -e /dev/kvm ] && echo present || echo missing)"
+    echo "  /dev/vhost-vsock              : $([ -e /dev/vhost-vsock ] && echo present || echo missing)"
+    echo "  vhost_vsock modules-load.d    : $(check_dropin_status /etc/modules-load.d/99-buildbox-vhost-vsock.conf)"
 }
 
 require_root() {
@@ -379,6 +401,55 @@ apply_user_desktop_tuning() {
         fi
     else
         echo "  ℹ Flatpak com.google.Chrome not installed; skipping Chrome tuning"
+    fi
+
+    # Claude Desktop (plan 6): the .desktop entry ships in ~/.nix-profile/share, but
+    # sign-in needs claude:// routed to it, and .mcpb/.skill need the MIME types.
+    local claude_share="${TARGET_HOME}/.nix-profile/share"
+    if [ -f "${claude_share}/applications/com.anthropic.Claude.desktop" ]; then
+        # Long-running GLib processes (xdg-desktop-portal launches claude:// for
+        # Flatpak browsers) inotify-watch ~/.nix-profile/share/applications through
+        # the symlink, so they never see entries added by later profile generations.
+        # Shadow the entry in ~/.local/share/applications (a real directory) with
+        # Exec on the generation-stable ~/.nix-profile/bin path.
+        local apps_dir="${TARGET_HOME}/.local/share/applications"
+        run_as_target mkdir -p "${apps_dir}"
+        sed -E "s#^Exec=[^ ]*/bin/claude-desktop#Exec=${TARGET_HOME}/.nix-profile/bin/claude-desktop#" \
+            "${claude_share}/applications/com.anthropic.Claude.desktop" \
+            | run_as_target tee "${apps_dir}/com.anthropic.Claude.desktop" >/dev/null
+        run_as_target chmod 644 "${apps_dir}/com.anthropic.Claude.desktop"
+        if command -v update-desktop-database >/dev/null 2>&1; then
+            run_as_target update-desktop-database "${apps_dir}" >/dev/null 2>&1 || true
+        fi
+        if command -v kbuildsycoca6 >/dev/null 2>&1; then
+            run_as_target kbuildsycoca6 >/dev/null 2>&1 || true
+        fi
+        echo "  ✔ Installed ${apps_dir}/com.anthropic.Claude.desktop (Exec via ~/.nix-profile/bin)"
+        run_as_target xdg-mime default com.anthropic.Claude.desktop x-scheme-handler/claude || true
+        # The portal remembers, per Flatpak app, which handler it last launched for a
+        # scheme ("desktop-used-apps"), and that overrides mimeapps.list. Repoint any
+        # stale claude:// choice (e.g. the Claude Code CLI's claude-code-url-handler)
+        # at the desktop app, at its threshold so browsers stop prompting.
+        if command -v flatpak >/dev/null 2>&1; then
+            local used_app_id used_value
+            while IFS=$'\t' read -r _ _ used_app_id used_value _; do
+                [ -n "${used_app_id}" ] || continue
+                case "${used_value}" in com.anthropic.Claude,*) continue ;; esac
+                run_as_target flatpak permission-set desktop-used-apps x-scheme-handler/claude \
+                    "${used_app_id}" com.anthropic.Claude 3 3 || true
+                echo "  ✔ Repointed ${used_app_id}'s remembered claude:// handler to Claude Desktop"
+            done < <(run_as_target flatpak permissions desktop-used-apps 2>/dev/null | awk -F'\t' '$2 == "x-scheme-handler/claude"')
+        fi
+        echo "  ✔ Registered com.anthropic.Claude.desktop for x-scheme-handler/claude"
+        if [ -f "${claude_share}/mime/packages/com.anthropic.Claude.xml" ]; then
+            run_as_target mkdir -p "${TARGET_HOME}/.local/share/mime/packages"
+            run_as_target install -m 644 "${claude_share}/mime/packages/com.anthropic.Claude.xml" \
+                "${TARGET_HOME}/.local/share/mime/packages/com.anthropic.Claude.xml"
+            run_as_target update-mime-database "${TARGET_HOME}/.local/share/mime" >/dev/null 2>&1 || true
+            echo "  ✔ Registered .mcpb / .dxt / .skill MIME types"
+        fi
+    else
+        echo "  ℹ Claude Desktop not in ~/.nix-profile; skipping claude:// registration"
     fi
 
     local target_uid
@@ -472,7 +543,8 @@ apply_tuning() {
         /etc/systemd/zram-generator.conf.d \
         /etc/systemd/journald.conf.d \
         /etc/systemd/coredump.conf.d \
-        /etc/udev/rules.d
+        /etc/udev/rules.d \
+        /etc/modules-load.d
     # Remove any legacy pre-extraction TLRD drop-ins to avoid duplicate configs
     rm -f \
         /etc/sysctl.d/99-tlrd-buildbox.conf \
@@ -483,6 +555,17 @@ apply_tuning() {
     install -m 644 "${ETC_SRC_DIR}/systemd/journald.conf.d/99-buildbox-journal.conf" /etc/systemd/journald.conf.d/99-buildbox-journal.conf
     install -m 644 "${ETC_SRC_DIR}/systemd/coredump.conf.d/99-buildbox-coredump.conf" /etc/systemd/coredump.conf.d/99-buildbox-coredump.conf
     install -m 644 "${ETC_SRC_DIR}/udev/rules.d/99-amd-pstate-epp.rules" /etc/udev/rules.d/99-amd-pstate-epp.rules
+    install -m 644 "${ETC_SRC_DIR}/modules-load.d/99-buildbox-vhost-vsock.conf" /etc/modules-load.d/99-buildbox-vhost-vsock.conf
+    modprobe vhost_vsock 2>/dev/null || true
+    # Fedora Atomic keeps system groups in /usr/lib/group (nss-altfiles), which
+    # usermod cannot edit; materialize `kvm` in /etc/group first (plan 6, Cowork).
+    if ! grep -q '^kvm:' /etc/group && grep -q '^kvm:' /usr/lib/group 2>/dev/null; then
+        grep '^kvm:' /usr/lib/group >> /etc/group
+    fi
+    if grep -q '^kvm:' /etc/group && ! id -nG "${TARGET_USER}" | tr ' ' '\n' | grep -qx kvm; then
+        usermod -aG kvm "${TARGET_USER}"
+        echo "  ✔ Added ${TARGET_USER} to kvm (log out and back in for Cowork)"
+    fi
     sysctl --system
     udevadm control --reload-rules || true
     udevadm trigger --subsystem-match=cpu || true
@@ -567,6 +650,7 @@ rollback_tuning() {
         /etc/systemd/journald.conf.d/99-buildbox-journal.conf \
         /etc/systemd/coredump.conf.d/99-buildbox-coredump.conf \
         /etc/udev/rules.d/99-amd-pstate-epp.rules \
+        /etc/modules-load.d/99-buildbox-vhost-vsock.conf \
         /etc/sysctl.d/99-tlrd-buildbox.conf \
         /etc/systemd/zram-generator.conf.d/99-tlrd.conf \
         /etc/udev/rules.d/99-tlrd-amd-pstate.rules

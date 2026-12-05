@@ -1,0 +1,14 @@
+{
+  "version": "18.35363.2",
+  "repo": "https://downloads.claude.ai/claude-desktop/apt/stable",
+  "systems": {
+    "x86_64-linux": {
+      "filename": "pool/main/c/claude-desktop/claude-desktop_18.35363.2_amd64.deb",
+      "sha256": "524f1235f3d5b49bcd7351569def75c5744155d81db4f1c2d05c42e94f40ea40"
+    },
+    "aarch64-linux": {
+      "filename": "pool/main/c/claude-desktop/claude-desktop_18.35363.2_arm64.deb",
+      "sha256": "78c94bee0a4a305dccc7eaef58f746c52f2d3db9631105e335d509a6973915c9"
+    }
+  }
+}
