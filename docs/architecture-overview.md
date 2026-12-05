@@ -1,5 +1,7 @@
 # Fedora Atomic Buildbox Architecture Overview
 
+> New to Buildbox? Start with the [top-level README](../README.md) for what the project is for. This page covers the Fedora Atomic workstation; the Apple Silicon Mac is configured by nix-darwin from the same flake and is covered in [CI runners](ci-runners.md) and [plan 5](plans/plan-5-macos-ci-xcode.md).
+
 This setup layers **immutable OS infrastructure**, **declarative Nix Flakes**, **rootless Podman Devcontainers**, and **version-controlled `/etc` drop-ins** to get low-level workstation performance and full portability while keeping the host OS clean, auditable, and reproducible on a fresh machine:
 
 1. **Immutable Base OS (`Fedora Atomic / rpm-ostree`)**: `/usr` stays read-only and untouched—zero `rpm-ostree install` package layering. That keeps OS updates fast and atomic and prevents package drift over time, while `/var/home` lives on Btrfs with copy-on-write compression (`zstd:1`).
