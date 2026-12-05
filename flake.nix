@@ -278,6 +278,24 @@
       fedoraHome = mkBuildboxHome {
         system = "x86_64-linux";
         username = "bmw";
+        extraModules = [
+          ({ lib, ... }: {
+            # Fedora runs FileBrowser + Newt as rootless Podman Quadlets (host/containers/systemd),
+            # so Home Manager must not start duplicate native services on the same ports.
+            buildbox.services.filebrowserQuantum.enable = lib.mkForce false;
+            buildbox.services.pangolinNewt.enable = lib.mkForce false;
+          })
+          {
+            # Org-level runner for private TLRD-AI repos (plan 7). Public repos stay on
+            # GitHub-hosted runners: keep "Allow public repositories" off on the Default group.
+            buildbox.services.githubRunner = {
+              enable = true;
+              url = "https://github.com/TLRD-AI";
+              name = "fedora-kinoite";
+              labels = [ "kinoite" "nix" ];
+            };
+          }
+        ];
       };
 
       macMiniDarwin = nix-darwin.lib.darwinSystem {

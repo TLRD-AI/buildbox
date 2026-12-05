@@ -55,9 +55,10 @@ A reproducible, zero-snowflake development workstation and cross-platform Devcon
 | [`.envrc`](.envrc) & [`.env.example`](.env.example) | `direnv` + `nix-direnv` activation and zero-secret local env template |
 | [`.devcontainer/`](.devcontainer/README.md) | Self-contained Option A Nix-backed Devcontainer (`Dockerfile.dev`, `devcontainer.json`, Compose stack, `init-host.sh`, `post-create.sh`) |
 | [`host/`](host/README.md) | Fedora Atomic `ostree/prepare-root.conf`, `nix-mkdir.service`, `sysctl.d`/`zram`/`udev` drop-ins, Podman Quadlets (`filebrowser` + `newt`), `tmux`/`ai-session`, and `apply_host_tuning.sh` |
+| [`nix/modules/home/github-runner.nix`](nix/modules/home/github-runner.nix) | Rootless GitHub Actions self-hosted runner (`systemd --user`, cgroup limits, janitor timer) for private TLRD-AI repos; see [plan 7](docs/plans/plan-7-fedora-ci-runner.md) |
 | [`scripts/verify.sh`](scripts/verify.sh) | Verifies secrets hygiene, `bash -n` + `shellcheck`, Nix toolchain & native C libraries, Compose config, and headless Chromium WebGL/SwiftShader |
 | [`scripts/check_secrets.sh`](scripts/check_secrets.sh) & [`scripts/git-hooks/`](scripts/git-hooks/README.md) | Secret and host-artifact scanner run by `pre-commit` and CI |
-| [`docs/`](docs/README.md) | Architecture guides, public/private split guide, and phased plans (`plan-1` through `plan-5`) |
+| [`docs/`](docs/README.md) | Architecture guides, public/private split guide, and phased plans (`plan-1` through `plan-7`) |
 | [`.github/workflows/`](.github/workflows/) | CI workflows for secret/shell linting, `nix develop` (`ubuntu-latest` + `macos-latest`), and `.devcontainer/` build verification |
 
 ---
