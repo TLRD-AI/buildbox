@@ -109,6 +109,7 @@
                 inherit (host) workload;
                 lingerUsers = lib.unique ([ host.ciUser ] ++ runnerUsers host);
                 kernelModules = host.kernelModules or [ ];
+                pangolinClient.enable = host.pangolinClient or false;
                 kvmUsers = host.kvmUsers or [ ];
                 nix = {
                   trustedUsers = [

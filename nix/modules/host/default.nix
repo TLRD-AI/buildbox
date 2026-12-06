@@ -58,6 +58,35 @@ let
     WantedBy=multi-user.target
   '';
 
+  # Pangolin machine client (olm) as a root system service, so the host joins the
+  # Pangolin network at boot without the desktop app or a login. Credentials come
+  # from a root-only env file (PANGOLIN_CLIENT_ID/SECRET/ENDPOINT/ORG), never the
+  # command line, so they don't show up in `ps`. The binary is the root-owned,
+  # immutable Nix store copy, not a user-writable ~/.local/bin one.
+  pangolinClientUnit = ''
+    [Unit]
+    Description=Pangolin machine client (Buildbox)
+    Wants=network-online.target
+    After=network-online.target
+    ConditionPathExists=${cfg.pangolinClient.envFile}
+
+    [Service]
+    Type=simple
+    # Same shape as the unit `pangolin service install client` writes upstream.
+    User=root
+    UMask=0077
+    PrivateTmp=true
+    EnvironmentFile=${cfg.pangolinClient.envFile}
+    # SELinux: init_t may not execute /nix/store files (default_t), so start
+    # through the host shell, as buildbox-nvidia-cdi does.
+    ExecStart=/usr/bin/sh -c 'exec ${pkgs.pangolin-cli}/bin/pangolin up client --attach ${lib.escapeShellArgs cfg.pangolinClient.extraArgs}'
+    Restart=always
+    RestartSec=5
+
+    [Install]
+    WantedBy=multi-user.target
+  '';
+
   files = lib.filterAttrs (_: f: f != null) cfg.files;
 
   etcTree = pkgs.runCommand "buildbox-host-etc" { } (
@@ -80,6 +109,8 @@ let
       KVM_USERS=${lib.escapeShellArg (lib.concatStringsSep " " cfg.kvmUsers)}
       KERNEL_MODULES=${lib.escapeShellArg (lib.concatStringsSep " " cfg.kernelModules)}
       NVIDIA_CDI=${lib.boolToString cfg.nvidiaCdi.enable}
+      PANGOLIN_CLIENT=${lib.boolToString cfg.pangolinClient.enable}
+      PANGOLIN_CLIENT_ENV=${lib.escapeShellArg cfg.pangolinClient.envFile}
       LEGACY_PATHS=${lib.escapeShellArg (lib.concatStringsSep " " cfg.legacyPaths)}
       EOF
     ''
@@ -188,6 +219,24 @@ in
       description = "Regenerate /etc/cdi/nvidia.yaml at every boot (no-op without an NVIDIA GPU).";
     };
 
+    pangolinClient = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Run the Pangolin machine client (`pangolin up client`) as a system service at boot.";
+      };
+      envFile = lib.mkOption {
+        type = lib.types.str;
+        default = "/etc/pangolin/client.env";
+        description = "Root-owned chmod 600 env file with PANGOLIN_CLIENT_ID, PANGOLIN_CLIENT_SECRET, PANGOLIN_ENDPOINT and PANGOLIN_ORG. Created by hand, never by Nix.";
+      };
+      extraArgs = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        description = "Extra flags for `pangolin up client --attach`.";
+      };
+    };
+
     files = lib.mkOption {
       type = lib.types.attrsOf (lib.types.nullOr fileType);
       default = { };
@@ -278,6 +327,8 @@ in
           };
       "systemd/system/buildbox-nvidia-cdi.service" =
         if cfg.nvidiaCdi.enable then { text = nvidiaCdiUnit; } else null;
+      "systemd/system/buildbox-pangolin-client.service" =
+        if cfg.pangolinClient.enable then { text = pangolinClientUnit; } else null;
     };
 
     build.etc = etcTree;

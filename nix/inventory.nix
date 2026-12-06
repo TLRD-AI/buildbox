@@ -29,6 +29,8 @@
     claudeDesktop = true;
     kernelModules = [ "vhost_vsock" ];
     kvmUsers = [ "bmw" ];
+    # Pangolin machine client as a root system service at boot (host/README.md).
+    pangolinClient = true;
     # Nix starts store GC below nixMinFree and stops at nixMaxFree. The module
     # defaults (10G / 40G) are above what this /home has free, so every
     # `nix develop` in CI ran a GC pass. Raise these again once there is room.

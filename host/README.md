@@ -108,6 +108,35 @@ systemctl --user restart pangolin-newt.service
 
 See [`../docs/mobile-ai-workflow.md`](../docs/mobile-ai-workflow.md) for the phone-side workflow.
 
+## Pangolin machine client at boot
+
+Newt (above) makes this box a Pangolin **site** that others reach. The Pangolin
+**client** is the other direction: it lets this box reach resources on your other
+sites. With `pangolinClient = true` in `nix/inventory.nix`, the host layer installs
+`buildbox-pangolin-client.service`, a root system service that runs
+`pangolin up client --attach` from the Nix store at every boot. The credentials live
+only in a root-owned env file, never in the unit or on the command line:
+
+```bash
+sudo install -d -m 700 /etc/pangolin
+sudo install -m 600 docs/pangolin-client.env.example /etc/pangolin/client.env
+sudoedit /etc/pangolin/client.env
+```
+
+Use a machine client's ID and secret (Pangolin dashboard → Clients), or the
+`olmCredentials` the CLI saved in `~/.config/pangolin/accounts.json` after
+`pangolin login`. Then disconnect any client the desktop app or `pangolin up` started
+(only one can run at a time) and apply the host layer:
+
+```bash
+pangolin down
+nix build .#host-switch && sudo ./result/bin/buildbox-host-switch
+systemctl status buildbox-pangolin-client
+```
+
+Turn off auto-connect in the Pangolin desktop app too, or it will fight the service
+for the `pangolin` interface.
+
 ---
 
 ## Why raw host diffs stay out of the public repo

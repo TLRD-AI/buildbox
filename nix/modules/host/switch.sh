@@ -156,6 +156,7 @@ if [ "$MODE" = rollback ]; then
     rm -f "$OLD_MANIFEST" "$GCROOT"
   fi
   systemctl disable buildbox-nvidia-cdi.service 2>/dev/null || true
+  systemctl disable --now buildbox-pangolin-client.service 2>/dev/null || true
   CHANGED+=('sysctl.d/x' 'udev/x' 'systemd/journald.conf.d/x' 'nix/x')
   post_actions
   apply_workload balanced balance_performance
@@ -214,7 +215,7 @@ while IFS=$'\t' read -r mode rel; do
 done <"$NEW_MANIFEST"
 
 if [ "$MODE" = dry-run ]; then
-  say "Dry run: tuned=$TUNED_PROFILE epp=$EPP linger=[$LINGER_USERS] kvm=[$KVM_USERS] modules=[$KERNEL_MODULES] nvidia_cdi=$NVIDIA_CDI"
+  say "Dry run: tuned=$TUNED_PROFILE epp=$EPP linger=[$LINGER_USERS] kvm=[$KVM_USERS] modules=[$KERNEL_MODULES] nvidia_cdi=$NVIDIA_CDI pangolin_client=$PANGOLIN_CLIENT"
   exit 0
 fi
 
@@ -251,6 +252,17 @@ fi
 if [ "$NVIDIA_CDI" = true ]; then
   systemctl enable buildbox-nvidia-cdi.service >/dev/null 2>&1 || true
   if [ -e /dev/nvidiactl ]; then systemctl start buildbox-nvidia-cdi.service || true; fi
+fi
+if [ "$PANGOLIN_CLIENT" = true ]; then
+  systemctl enable buildbox-pangolin-client.service >/dev/null 2>&1 || true
+  if [ -r "$PANGOLIN_CLIENT_ENV" ]; then
+    systemctl restart buildbox-pangolin-client.service \
+      || say "  ⚠ buildbox-pangolin-client failed to start (journalctl -u buildbox-pangolin-client)"
+  else
+    say "  ⚠ $PANGOLIN_CLIENT_ENV is missing: the Pangolin client starts once it exists (host/README.md)"
+  fi
+else
+  systemctl disable --now buildbox-pangolin-client.service >/dev/null 2>&1 || true
 fi
 
 commit_etc "Apply buildbox host layer"
