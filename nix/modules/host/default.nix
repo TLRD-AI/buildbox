@@ -152,6 +152,19 @@ in
       default = "250M";
     };
 
+    ssh = {
+      clientAliveInterval = lib.mkOption {
+        type = lib.types.nullOr lib.types.ints.positive;
+        default = 30;
+        description = "sshd ClientAliveInterval in seconds: probe idle clients so sessions over Pangolin/NAT stay up. null leaves sshd's default.";
+      };
+      clientAliveCountMax = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 4;
+        description = "sshd ClientAliveCountMax: unanswered probes before sshd drops a client (interval x count = about 2 min by default).";
+      };
+    };
+
     coredump.maxUse = lib.mkOption {
       type = lib.types.str;
       default = "256M";
@@ -321,15 +334,18 @@ in
         max-free = ${cfg.nix.maxFree}
         ${cfg.nix.extraConfig}
       '';
-      # sshd probes idle clients every 30s and drops one after ~2 min of silence.
-      # The probes keep idle sessions over Pangolin/NAT alive, and a phone that lost
-      # its tunnel leaves no half-open session behind. Before 50-redhat.conf, since
-      # the first value sshd reads wins.
-      "ssh/sshd_config.d/40-buildbox-keepalive.conf".text = ''
-        # Managed by Buildbox (nix/modules/host). Do not edit; change the flake.
-        ClientAliveInterval 30
-        ClientAliveCountMax 4
-      '';
+      # Before Fedora's 50-redhat.conf, since the first value sshd reads wins.
+      "ssh/sshd_config.d/40-buildbox-keepalive.conf" =
+        if cfg.ssh.clientAliveInterval == null then
+          null
+        else
+          {
+            text = ''
+              # Managed by Buildbox (nix/modules/host). Do not edit; change the flake.
+              ClientAliveInterval ${toString cfg.ssh.clientAliveInterval}
+              ClientAliveCountMax ${toString cfg.ssh.clientAliveCountMax}
+            '';
+          };
       "modules-load.d/99-buildbox.conf" =
         if cfg.kernelModules == [ ] then
           null
