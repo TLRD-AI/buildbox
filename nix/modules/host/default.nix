@@ -111,6 +111,7 @@ let
       NVIDIA_CDI=${lib.boolToString cfg.nvidiaCdi.enable}
       PANGOLIN_CLIENT=${lib.boolToString cfg.pangolinClient.enable}
       PANGOLIN_CLIENT_ENV=${lib.escapeShellArg cfg.pangolinClient.envFile}
+      PANGOLIN_CLIENT_CREDS_USER=${lib.escapeShellArg (toString cfg.pangolinClient.credentialsFromUser)}
       LEGACY_PATHS=${lib.escapeShellArg (lib.concatStringsSep " " cfg.legacyPaths)}
       EOF
     ''
@@ -228,7 +229,12 @@ in
       envFile = lib.mkOption {
         type = lib.types.str;
         default = "/etc/pangolin/client.env";
-        description = "Root-owned chmod 600 env file with PANGOLIN_CLIENT_ID, PANGOLIN_CLIENT_SECRET, PANGOLIN_ENDPOINT and PANGOLIN_ORG. Created by hand, never by Nix.";
+        description = "Root-owned chmod 600 env file with PANGOLIN_CLIENT_ID, PANGOLIN_CLIENT_SECRET, PANGOLIN_ENDPOINT and PANGOLIN_ORG. Never in the Nix store or git.";
+      };
+      credentialsFromUser = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = "If set, buildbox-host-switch writes envFile from the olm credentials `pangolin login` saved in this user's ~/.config/pangolin/accounts.json. If null, create envFile by hand.";
       };
       extraArgs = lib.mkOption {
         type = lib.types.listOf lib.types.str;
@@ -340,6 +346,7 @@ in
         findutils
         gnugrep
         git
+        jq
       ];
       text = ''
         TREE=${etcTree}

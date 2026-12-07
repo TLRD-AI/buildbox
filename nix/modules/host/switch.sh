@@ -71,10 +71,15 @@ subgid-
 .pwd.lock
 ssh/ssh_host_*_key
 pki/*/private/*
+pangolin/*.env
 GITIGNORE
       git -C /etc config user.name "Buildbox Etc Tracker"
       git -C /etc config user.email "buildbox@localhost"
     fi
+    # Secrets this layer writes must never land in the /etc snapshot (older trees
+    # were initialised before this line existed, so add it idempotently).
+    grep -qxF 'pangolin/*.env' /etc/.gitignore 2>/dev/null || echo 'pangolin/*.env' >>/etc/.gitignore
+    git -C /etc rm -q --cached --ignore-unmatch 'pangolin/*.env' >/dev/null 2>&1 || true
     git -C /etc add -A
     if ! git -C /etc diff --cached --quiet; then
       git -C /etc commit -q -m "$msg"
@@ -215,7 +220,7 @@ while IFS=$'\t' read -r mode rel; do
 done <"$NEW_MANIFEST"
 
 if [ "$MODE" = dry-run ]; then
-  say "Dry run: tuned=$TUNED_PROFILE epp=$EPP linger=[$LINGER_USERS] kvm=[$KVM_USERS] modules=[$KERNEL_MODULES] nvidia_cdi=$NVIDIA_CDI pangolin_client=$PANGOLIN_CLIENT"
+  say "Dry run: tuned=$TUNED_PROFILE epp=$EPP linger=[$LINGER_USERS] kvm=[$KVM_USERS] modules=[$KERNEL_MODULES] nvidia_cdi=$NVIDIA_CDI pangolin_client=$PANGOLIN_CLIENT creds_from=${PANGOLIN_CLIENT_CREDS_USER:-none}"
   exit 0
 fi
 
@@ -253,7 +258,45 @@ if [ "$NVIDIA_CDI" = true ]; then
   systemctl enable buildbox-nvidia-cdi.service >/dev/null 2>&1 || true
   if [ -e /dev/nvidiactl ]; then systemctl start buildbox-nvidia-cdi.service || true; fi
 fi
+# Render the client's root-only env file from the olm credentials `pangolin login`
+# saved for PANGOLIN_CLIENT_CREDS_USER, so the only manual step is that login. Every
+# value is checked against a strict pattern: the file is a root service's
+# EnvironmentFile, so a crafted accounts.json must not be able to add variables.
+sync_pangolin_client_env() {
+  local user="$1" home src tmp
+  home="$(getent passwd "$user" | cut -d: -f6)"
+  src="$home/.config/pangolin/accounts.json"
+  if [ -z "$home" ] || [ -L "$src" ] || [ ! -f "$src" ]; then
+    say "  ⚠ $src not found: run 'pangolin login' as $user, then re-run this switch"
+    return 0
+  fi
+  tmp="$(umask 077; mktemp)"
+  if ! jq -er '
+      (.accounts[.activeuserid] // (.accounts | to_entries[0].value)) as $a
+      | select(($a.host | test("^https://[A-Za-z0-9.-]+(:[0-9]+)?$"))
+           and ($a.orgId | test("^[A-Za-z0-9_-]+$"))
+           and ($a.olmCredentials.id | test("^[A-Za-z0-9_-]+$"))
+           and ($a.olmCredentials.secret | test("^[A-Za-z0-9_-]+$")))
+      | "PANGOLIN_ENDPOINT=\($a.host)",
+        "PANGOLIN_ORG=\($a.orgId)",
+        "PANGOLIN_CLIENT_ID=\($a.olmCredentials.id)",
+        "PANGOLIN_CLIENT_SECRET=\($a.olmCredentials.secret)"
+    ' "$src" >"$tmp" 2>/dev/null; then
+    rm -f "$tmp"
+    say "  ⚠ no valid olm credentials in $src: run 'pangolin login' as $user"
+    return 0
+  fi
+  install -d -m 755 "$(dirname "$PANGOLIN_CLIENT_ENV")"
+  if ! cmp -s "$tmp" "$PANGOLIN_CLIENT_ENV"; then
+    install -m 600 -o root -g root "$tmp" "$PANGOLIN_CLIENT_ENV"
+    relabel "$PANGOLIN_CLIENT_ENV"
+    say "  ✔ $PANGOLIN_CLIENT_ENV written from $user's Pangolin login"
+  fi
+  rm -f "$tmp"
+}
+
 if [ "$PANGOLIN_CLIENT" = true ]; then
+  if [ -n "$PANGOLIN_CLIENT_CREDS_USER" ]; then sync_pangolin_client_env "$PANGOLIN_CLIENT_CREDS_USER"; fi
   systemctl enable buildbox-pangolin-client.service >/dev/null 2>&1 || true
   if [ -r "$PANGOLIN_CLIENT_ENV" ]; then
     systemctl restart buildbox-pangolin-client.service \

@@ -110,6 +110,7 @@
                 lingerUsers = lib.unique ([ host.ciUser ] ++ runnerUsers host);
                 kernelModules = host.kernelModules or [ ];
                 pangolinClient.enable = host.pangolinClient or false;
+                pangolinClient.credentialsFromUser = if host.pangolinClient or false then host.user else null;
                 kvmUsers = host.kvmUsers or [ ];
                 nix = {
                   trustedUsers = [
