@@ -60,7 +60,7 @@ let
 
   # Pangolin machine client (olm) as a root system service, so the host joins the
   # Pangolin network at boot without the desktop app or a login. Credentials come
-  # from a root-only env file (PANGOLIN_CLIENT_ID/SECRET/ENDPOINT/ORG), never the
+  # from a root-only env file (PANGOLIN_CLIENT_ID/SECRET/ENDPOINT), never the
   # command line, so they don't show up in `ps`. The binary is the root-owned,
   # immutable Nix store copy, not a user-writable ~/.local/bin one.
   pangolinClientUnit = ''
@@ -229,7 +229,7 @@ in
       envFile = lib.mkOption {
         type = lib.types.str;
         default = "/etc/pangolin/client.env";
-        description = "Root-owned chmod 600 env file with PANGOLIN_CLIENT_ID, PANGOLIN_CLIENT_SECRET, PANGOLIN_ENDPOINT and PANGOLIN_ORG. Never in the Nix store or git.";
+        description = "Root-owned chmod 600 env file with PANGOLIN_CLIENT_ID, PANGOLIN_CLIENT_SECRET and PANGOLIN_ENDPOINT (no PANGOLIN_ORG for a machine client). Never in the Nix store or git.";
       };
       credentialsFromUser = lib.mkOption {
         type = lib.types.nullOr lib.types.str;

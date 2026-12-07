@@ -263,8 +263,10 @@ fi
 # secret is never in git or the Nix store. It must hold a *machine* client's
 # credentials: a user device's olmCredentials from `pangolin login` also need that
 # user's session token, which a root service at boot doesn't have (the server
-# answers 401). Only the four known keys with strictly patterned values are copied,
-# because the result is a root service's EnvironmentFile.
+# answers 401). Only the three known keys with strictly patterned values are copied,
+# because the result is a root service's EnvironmentFile. PANGOLIN_ORG is dropped on
+# purpose: with an org set, olm asks for a user token a machine client doesn't have
+# and loops on USER_ID_NOT_FOUND (https://github.com/orgs/fosrl/discussions/2409).
 sync_pangolin_client_env() {
   local user="$1" home src tmp key val n=0
   home="$(getent passwd "$user" | cut -d: -f6)"
@@ -277,15 +279,15 @@ sync_pangolin_client_env() {
   while IFS='=' read -r key val || [ -n "$key" ]; do
     case "$key" in
       PANGOLIN_ENDPOINT) [[ "$val" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] || continue ;;
-      PANGOLIN_ORG | PANGOLIN_CLIENT_ID | PANGOLIN_CLIENT_SECRET) [[ "$val" =~ ^[A-Za-z0-9_-]+$ ]] || continue ;;
+      PANGOLIN_CLIENT_ID | PANGOLIN_CLIENT_SECRET) [[ "$val" =~ ^[A-Za-z0-9_-]+$ ]] || continue ;;
       *) continue ;;
     esac
     printf '%s=%s\n' "$key" "$val" >>"$tmp"
     n=$((n + 1))
   done < <(tr -d '\r' <"$src")
-  if [ "$n" -ne 4 ] || [ "$(cut -d= -f1 "$tmp" | sort -u | wc -l)" -ne 4 ]; then
+  if [ "$n" -ne 3 ] || [ "$(cut -d= -f1 "$tmp" | sort -u | wc -l)" -ne 3 ]; then
     rm -f "$tmp"
-    say "  ⚠ $src needs exactly PANGOLIN_ENDPOINT, PANGOLIN_ORG, PANGOLIN_CLIENT_ID and PANGOLIN_CLIENT_SECRET"
+    say "  ⚠ $src needs PANGOLIN_ENDPOINT, PANGOLIN_CLIENT_ID and PANGOLIN_CLIENT_SECRET, once each"
     return 0
   fi
   install -d -m 755 "$(dirname "$PANGOLIN_CLIENT_ENV")"
