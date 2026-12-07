@@ -234,7 +234,7 @@ in
       credentialsFromUser = lib.mkOption {
         type = lib.types.nullOr lib.types.str;
         default = null;
-        description = "If set, buildbox-host-switch writes envFile from the olm credentials `pangolin login` saved in this user's ~/.config/pangolin/accounts.json. If null, create envFile by hand.";
+        description = "If set, buildbox-host-switch installs envFile from this user's chmod 600 ~/.config/pangolin/client.env (a machine client's credentials, next to newt.env). If null, create envFile by hand.";
       };
       extraArgs = lib.mkOption {
         type = lib.types.listOf lib.types.str;
@@ -346,7 +346,6 @@ in
         findutils
         gnugrep
         git
-        jq
       ];
       text = ''
         TREE=${etcTree}

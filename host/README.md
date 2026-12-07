@@ -117,24 +117,26 @@ reach resources such as `fedora.internal`. With `pangolinClient = true` in
 `buildbox-pangolin-client.service`, a root system service that runs
 `pangolin up client --attach` from the Nix store at every boot.
 
-Credentials stay out of git and the Nix store. The switch writes them to a root-only
-`/etc/pangolin/client.env` (chmod 600, excluded from the `/etc` git snapshot) from the
-olm credentials that `pangolin login` saved in the inventory user's
-`~/.config/pangolin/accounts.json`. Every value is validated first, since the file is a
-root service's `EnvironmentFile`. So the whole setup is:
+It needs a **machine client** (Pangolin dashboard → Clients → add a machine client,
+and give it access to the resources this box should reach). The `olmCredentials` that
+`pangolin login` saves are a user device's: the server also wants that user's session
+token for those, which a root service at boot doesn't have, so it answers 401.
+
+Credentials stay out of git and the Nix store. Keep the machine client's in a chmod 600
+file next to `newt.env`, and the switch installs a validated copy at the root-only
+`/etc/pangolin/client.env` (excluded from the `/etc` git snapshot):
 
 ```bash
-pangolin login            # once, as your user; re-run if the client gets 401s
-pangolin down             # only one client can run at a time
+install -m 600 docs/pangolin-client.env.example ~/.config/pangolin/client.env
+$EDITOR ~/.config/pangolin/client.env     # the machine client's ID and secret
+pangolin down                             # only one client can run at a time
 nix build .#host-switch && sudo ./result/bin/buildbox-host-switch
 systemctl status buildbox-pangolin-client
 ```
 
 Turn off auto-connect in the Pangolin desktop app too, or it will fight the service
-for the `pangolin` interface. To use a dedicated machine client (Pangolin dashboard →
-Clients) instead of your login, set `pangolinClient.credentialsFromUser = null` and
-write `/etc/pangolin/client.env` by hand from
-[`../docs/pangolin-client.env.example`](../docs/pangolin-client.env.example).
+for the `pangolin` interface. With `pangolinClient.credentialsFromUser = null` the
+switch leaves `/etc/pangolin/client.env` alone and you write it by hand.
 
 ---
 

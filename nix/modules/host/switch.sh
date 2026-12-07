@@ -258,39 +258,41 @@ if [ "$NVIDIA_CDI" = true ]; then
   systemctl enable buildbox-nvidia-cdi.service >/dev/null 2>&1 || true
   if [ -e /dev/nvidiactl ]; then systemctl start buildbox-nvidia-cdi.service || true; fi
 fi
-# Render the client's root-only env file from the olm credentials `pangolin login`
-# saved for PANGOLIN_CLIENT_CREDS_USER, so the only manual step is that login. Every
-# value is checked against a strict pattern: the file is a root service's
-# EnvironmentFile, so a crafted accounts.json must not be able to add variables.
+# Install the client's root-only env file from PANGOLIN_CLIENT_CREDS_USER's
+# ~/.config/pangolin/client.env (chmod 600, kept next to newt.env), so the
+# secret is never in git or the Nix store. It must hold a *machine* client's
+# credentials: a user device's olmCredentials from `pangolin login` also need that
+# user's session token, which a root service at boot doesn't have (the server
+# answers 401). Only the four known keys with strictly patterned values are copied,
+# because the result is a root service's EnvironmentFile.
 sync_pangolin_client_env() {
-  local user="$1" home src tmp
+  local user="$1" home src tmp key val n=0
   home="$(getent passwd "$user" | cut -d: -f6)"
-  src="$home/.config/pangolin/accounts.json"
+  src="$home/.config/pangolin/client.env"
   if [ -z "$home" ] || [ -L "$src" ] || [ ! -f "$src" ]; then
-    say "  ⚠ $src not found: run 'pangolin login' as $user, then re-run this switch"
+    say "  ⚠ $src not found: put a machine client's credentials there (host/README.md)"
     return 0
   fi
   tmp="$(umask 077; mktemp)"
-  if ! jq -er '
-      (.accounts[.activeuserid] // (.accounts | to_entries[0].value)) as $a
-      | select(($a.host | test("^https://[A-Za-z0-9.-]+(:[0-9]+)?$"))
-           and ($a.orgId | test("^[A-Za-z0-9_-]+$"))
-           and ($a.olmCredentials.id | test("^[A-Za-z0-9_-]+$"))
-           and ($a.olmCredentials.secret | test("^[A-Za-z0-9_-]+$")))
-      | "PANGOLIN_ENDPOINT=\($a.host)",
-        "PANGOLIN_ORG=\($a.orgId)",
-        "PANGOLIN_CLIENT_ID=\($a.olmCredentials.id)",
-        "PANGOLIN_CLIENT_SECRET=\($a.olmCredentials.secret)"
-    ' "$src" >"$tmp" 2>/dev/null; then
+  while IFS='=' read -r key val || [ -n "$key" ]; do
+    case "$key" in
+      PANGOLIN_ENDPOINT) [[ "$val" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] || continue ;;
+      PANGOLIN_ORG | PANGOLIN_CLIENT_ID | PANGOLIN_CLIENT_SECRET) [[ "$val" =~ ^[A-Za-z0-9_-]+$ ]] || continue ;;
+      *) continue ;;
+    esac
+    printf '%s=%s\n' "$key" "$val" >>"$tmp"
+    n=$((n + 1))
+  done < <(tr -d '\r' <"$src")
+  if [ "$n" -ne 4 ] || [ "$(cut -d= -f1 "$tmp" | sort -u | wc -l)" -ne 4 ]; then
     rm -f "$tmp"
-    say "  ⚠ no valid olm credentials in $src: run 'pangolin login' as $user"
+    say "  ⚠ $src needs exactly PANGOLIN_ENDPOINT, PANGOLIN_ORG, PANGOLIN_CLIENT_ID and PANGOLIN_CLIENT_SECRET"
     return 0
   fi
   install -d -m 755 "$(dirname "$PANGOLIN_CLIENT_ENV")"
   if ! cmp -s "$tmp" "$PANGOLIN_CLIENT_ENV"; then
     install -m 600 -o root -g root "$tmp" "$PANGOLIN_CLIENT_ENV"
     relabel "$PANGOLIN_CLIENT_ENV"
-    say "  ✔ $PANGOLIN_CLIENT_ENV written from $user's Pangolin login"
+    say "  ✔ $PANGOLIN_CLIENT_ENV installed from $src"
   fi
   rm -f "$tmp"
 }
