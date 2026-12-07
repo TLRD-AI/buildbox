@@ -132,6 +132,9 @@ post_actions() {
   if changed 'modules-load.d/*'; then
     for mod in $KERNEL_MODULES; do modprobe "$mod" 2>/dev/null || say "  ⚠ could not load kernel module $mod"; done
   fi
+  if changed 'ssh/*'; then
+    if sshd -t; then systemctl try-reload-or-restart sshd.service || true; else say "  ⚠ sshd -t failed: sshd not reloaded"; fi
+  fi
   if changed 'nix/*'; then
     systemctl try-restart nix-daemon.service determinate-nixd.service 2>/dev/null || true
   fi
@@ -162,7 +165,7 @@ if [ "$MODE" = rollback ]; then
   fi
   systemctl disable buildbox-nvidia-cdi.service 2>/dev/null || true
   systemctl disable --now buildbox-pangolin-client.service 2>/dev/null || true
-  CHANGED+=('sysctl.d/x' 'udev/x' 'systemd/journald.conf.d/x' 'nix/x')
+  CHANGED+=('sysctl.d/x' 'udev/x' 'systemd/journald.conf.d/x' 'nix/x' 'ssh/x')
   post_actions
   apply_workload balanced balance_performance
   commit_etc "Rollback buildbox host layer"

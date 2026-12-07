@@ -321,6 +321,15 @@ in
         max-free = ${cfg.nix.maxFree}
         ${cfg.nix.extraConfig}
       '';
+      # sshd probes idle clients every 30s and drops one after ~2 min of silence.
+      # The probes keep idle sessions over Pangolin/NAT alive, and a phone that lost
+      # its tunnel leaves no half-open session behind. Before 50-redhat.conf, since
+      # the first value sshd reads wins.
+      "ssh/sshd_config.d/40-buildbox-keepalive.conf".text = ''
+        # Managed by Buildbox (nix/modules/host). Do not edit; change the flake.
+        ClientAliveInterval 30
+        ClientAliveCountMax 4
+      '';
       "modules-load.d/99-buildbox.conf" =
         if cfg.kernelModules == [ ] then
           null
