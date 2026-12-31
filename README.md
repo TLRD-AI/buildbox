@@ -84,7 +84,7 @@ For the reasoning behind each layer, read the [architecture overview](docs/archi
 ## Make it yours
 
 1. **Fork or copy** this repository.
-2. **Edit [`nix/inventory.nix`](nix/inventory.nix).** Set the usernames, hostnames, `workload` (`desktop` or `build`), optional features such as `claudeDesktop`, and your runners. The flake generates every machine output from this file, so nothing else needs renaming.
+2. **Edit [`nix/inventory.nix`](nix/inventory.nix).** Set the usernames, hostnames, `workload` (`desktop` or `build`), optional features such as `claudeDesktop` or `logitech` (Solaar), and your runners. The flake generates every machine output from this file, so nothing else needs renaming.
 3. **Check it builds:** `nix flake check -L` builds the real machine configurations for your system, the same check CI runs.
 4. **Apply it** to each machine with the commands in the [quickstart](#quickstart).
 5. **Add runner tokens** on each machine (never in the repository), as described in [CI runners](docs/ci-runners.md).

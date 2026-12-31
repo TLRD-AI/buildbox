@@ -112,6 +112,7 @@
                 pangolinClient.enable = host.pangolinClient or false;
                 pangolinClient.credentialsFromUser = if host.pangolinClient or false then host.user else null;
                 kvmUsers = host.kvmUsers or [ ];
+                logitech.enable = host.logitech or false;
                 nix = {
                   trustedUsers = [
                     "root"
@@ -240,7 +241,12 @@
           runners = runnersFor inventory.fedora inventory.fedora.user;
           runnerSlice = inventory.fedora.runnerSlice or { };
           extraModules = [
-            { buildbox.workstation.claudeDesktop.enable = inventory.fedora.claudeDesktop or false; }
+            {
+              buildbox.workstation = {
+                claudeDesktop.enable = inventory.fedora.claudeDesktop or false;
+                logitech.enable = inventory.fedora.logitech or false;
+              };
+            }
           ];
         };
         "${inventory.fedora.ciUser}@${inventory.fedora.hostname}" = mkHome {

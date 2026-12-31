@@ -227,6 +227,12 @@ in
       '';
     };
 
+    logitech.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Let the logged-in desktop user configure Logitech devices (hidraw access for Solaar).";
+    };
+
     nvidiaCdi.enable = lib.mkOption {
       type = lib.types.bool;
       default = true;
@@ -322,6 +328,19 @@ in
       "udev/rules.d/99-amd-pstate-epp.rules".text = ''
         SUBSYSTEM=="cpu", KERNEL=="cpu[0-9]*", ATTR{cpufreq/energy_performance_preference}="${cfg.cpu.epp}"
       '';
+      # Solaar's own rule without its /dev/uinput grant (only needed for key-remapping
+      # rules). uaccess must be tagged before systemd's 73-seat-late.rules.
+      "udev/rules.d/42-buildbox-logitech.rules" =
+        if cfg.logitech.enable then
+          {
+            text = ''
+              # Managed by Buildbox (nix/modules/host). Do not edit; change the flake.
+              ACTION!="remove", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="046d", TAG+="uaccess"
+              ACTION!="remove", SUBSYSTEM=="hidraw", KERNELS=="0005:046D:*", TAG+="uaccess"
+            '';
+          }
+        else
+          null;
       # Machine-wide build mutex shared by interactive users and CI runners (ci-build-lock)
       "tmpfiles.d/buildbox.conf".text = ''
         d /run/buildbox-ci-lock 1777 root root -
