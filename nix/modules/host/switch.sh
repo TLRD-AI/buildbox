@@ -122,7 +122,7 @@ post_actions() {
   if changed 'sysctl.d/*'; then sysctl --system >/dev/null || say "  ⚠ sysctl --system reported errors (see above)"; fi
   if changed 'udev/*'; then
     udevadm control --reload-rules || true
-    udevadm trigger --subsystem-match=cpu || true
+    udevadm trigger --subsystem-match=cpu --subsystem-match=hidraw || true
   fi
   if changed 'tmpfiles.d/*' && [ -f /etc/tmpfiles.d/buildbox.conf ]; then systemd-tmpfiles --create /etc/tmpfiles.d/buildbox.conf || true; fi
   if changed 'systemd/journald.conf.d/*'; then systemctl restart systemd-journald.service || true; fi

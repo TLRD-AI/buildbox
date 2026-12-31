@@ -32,6 +32,8 @@ in
         defaultText = lib.literalExpression "pkgs.claude-desktop";
       };
     };
+
+    logitech.enable = lib.mkEnableOption "Solaar for Logitech devices, started hidden in the tray at login (Linux only; needs buildbox.host.logitech for device access)";
   };
 
   config = lib.mkIf cfg.enable (
@@ -46,6 +48,19 @@ in
               text = lib.concatStringsSep "\n" cfg.chromeFlatpakFlags + "\n";
             };
       }
+
+      # Solaar has to keep running: it re-applies settings the device forgets
+      # (e.g. software-controlled lighting) whenever the device reconnects.
+      (lib.mkIf (isLinux && cfg.logitech.enable) {
+        home.packages = [ pkgs.solaar ];
+        xdg.configFile."autostart/solaar.desktop".text = ''
+          [Desktop Entry]
+          Type=Application
+          Name=Solaar
+          Icon=solaar
+          Exec=${config.home.profileDirectory}/bin/solaar --window=hide
+        '';
+      })
 
       (lib.mkIf (isLinux && cfg.claudeDesktop.enable) {
         home.packages = [ cfg.claudeDesktop.package ];

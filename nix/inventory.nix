@@ -29,6 +29,8 @@
     claudeDesktop = true;
     kernelModules = [ "vhost_vsock" ];
     kvmUsers = [ "bmw" ];
+    # Logitech keyboards/mice/receivers: Solaar for `user` plus its hidraw udev rule.
+    logitech = true;
     # Pangolin machine client as a root system service at boot (host/README.md).
     pangolinClient = true;
     # Nix starts store GC below nixMinFree and stops at nixMaxFree. The module
